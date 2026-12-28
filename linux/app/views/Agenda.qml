@@ -10,6 +10,8 @@ TwoPane {
     readonly property bool tiles: Prefs.layout === "tiles"
     readonly property bool isToday: Ui.day === Planner.today
     readonly property var entries: Items.onDay(agenda.entries, Ui.day)
+    /// Only today, which is when something can be done about them.
+    readonly property var unfinished: isToday ? Planner.unfinished : []
     /// The Sidebar layout shows what is going on above the list instead of in it.
     readonly property var now: isToday ? Planner.current : null
     readonly property var rows: {
@@ -23,7 +25,7 @@ TwoPane {
     Binding {
         target: Ui
         property: "columns"
-        value: [root.entries, Planner.looseTasks]
+        value: [root.unfinished.concat(root.entries), Planner.looseTasks]
     }
 
     AgendaData {
@@ -38,6 +40,10 @@ TwoPane {
 
         NowCard {
             visible: !root.tiles && root.now !== null
+        }
+
+        Unfinished {
+            visible: root.unfinished.length > 0
         }
 
         Panel {

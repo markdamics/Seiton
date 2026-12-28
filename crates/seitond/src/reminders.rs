@@ -1,7 +1,7 @@
 use std::{
     collections::VecDeque,
     fmt::Display,
-    fs, io,
+    fs, io, mem,
     path::PathBuf,
     sync::{Condvar, Mutex},
     time::Duration,
@@ -19,6 +19,7 @@ const LONGEST_WAIT: SignedDuration = SignedDuration::from_secs(20);
 const LOAD_AHEAD: SignedDuration = SignedDuration::from_hours(1);
 /// Even an item without length gets its reminder if it is only this late.
 const GRACE: SignedDuration = SignedDuration::from_mins(5);
+const SNOOZE: SignedDuration = SignedDuration::from_mins(10);
 
 pub trait Notifier {
     fn notify(&mut self, reminder: &DueReminder, tz: &TimeZone) -> zbus::Result<()>;
@@ -31,16 +32,26 @@ pub struct Wake {
     condvar: Condvar,
 }
 
-#[derive(Default, Clone, Copy)]
+#[derive(Default)]
 struct WakeState {
     changed: bool,
     stopped: bool,
+    snoozed: Vec<DueReminder>,
 }
 
 impl Wake {
     /// Call this after changing anything that can have reminders.
     pub fn changed(&self) {
         lock(&self.state).changed = true;
+        self.condvar.notify_one();
+    }
+
+    /// Shows a reminder again in a while.
+    pub fn snooze(&self, reminder: DueReminder, now: Timestamp) {
+        lock(&self.state).snoozed.push(DueReminder {
+            at: now + SNOOZE,
+            ..reminder
+        });
         self.condvar.notify_one();
     }
 
@@ -52,11 +63,15 @@ impl Wake {
     fn wait(&self, longest: Duration) -> WakeState {
         let (mut state, _) = self
             .condvar
-            .wait_timeout_while(lock(&self.state), longest, |s| !s.changed && !s.stopped)
+            .wait_timeout_while(lock(&self.state), longest, |s| {
+                !s.changed && !s.stopped && s.snoozed.is_empty()
+            })
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let seen = *state;
-        state.changed = false;
-        seen
+        WakeState {
+            changed: mem::take(&mut state.changed),
+            stopped: state.stopped,
+            snoozed: mem::take(&mut state.snoozed),
+        }
     }
 }
 
@@ -67,6 +82,10 @@ pub struct Reminders<N> {
     /// Keeps `done_until` between runs.
     file: PathBuf,
     upcoming: VecDeque<DueReminder>,
+    /// Those to show again, at their new time.
+    snoozed: Vec<DueReminder>,
+    /// Keeps `snoozed` between runs.
+    snoozed_file: PathBuf,
     /// How far `upcoming` reaches. `None` means it has to be loaded again.
     loaded_until: Option<Timestamp>,
 }
@@ -76,8 +95,13 @@ impl<N: Notifier> Reminders<N> {
         let now = Timestamp::now();
         let saved = fs::read_to_string(&file).ok();
         let done_until = saved.and_then(|text| text.trim().parse().ok());
+        let snoozed_file = file.with_file_name("snoozed.json");
+        let snoozed = fs::read_to_string(&snoozed_file).ok();
+        let snoozed = snoozed.and_then(|text| serde_json::from_str(&text).ok());
         Self {
             notifier,
+            snoozed: snoozed.unwrap_or_default(),
+            snoozed_file,
             done_until: done_until.unwrap_or(now).min(now),
             file,
             upcoming: VecDeque::new(),
@@ -90,6 +114,10 @@ impl<N: Notifier> Reminders<N> {
         loop {
             let wait = self.check(store, Timestamp::now(), &TimeZone::system());
             let seen = wake.wait(wait.try_into().unwrap_or_default());
+            if !seen.snoozed.is_empty() {
+                self.snoozed.extend(seen.snoozed);
+                report("could not save the snoozed reminders", self.save_snoozed());
+            }
             if seen.stopped {
                 break;
             }
@@ -102,6 +130,46 @@ impl<N: Notifier> Reminders<N> {
 
     /// Shows what is due and returns how long to wait for the next check.
     fn check(&mut self, store: &Mutex<Store>, now: Timestamp, tz: &TimeZone) -> SignedDuration {
+        self.check_snoozed(store, now, tz);
+        let wait = self.check_upcoming(store, now, tz);
+        // One that is still there after its time couldn't be shown.
+        let snoozed = self.snoozed.iter().filter(|reminder| reminder.at > now);
+        snoozed
+            .map(|reminder| reminder.at.duration_since(now))
+            .fold(wait, SignedDuration::min)
+    }
+
+    fn check_snoozed(&mut self, store: &Mutex<Store>, now: Timestamp, tz: &TimeZone) {
+        let snoozed = mem::take(&mut self.snoozed);
+        let (due, later): (Vec<_>, Vec<_>) = snoozed.into_iter().partition(|r| r.at <= now);
+        self.snoozed = later;
+        if due.is_empty() {
+            return;
+        }
+        for reminder in due {
+            let current = lock(store).refresh_reminder(&reminder, tz);
+            let shown = match current {
+                Ok(Some(current)) if now < current.time.end || now - current.at < GRACE => self
+                    .notifier
+                    .notify(&current, tz)
+                    .map_err(|e| e.to_string()),
+                Ok(_) => Ok(()),
+                Err(error) => Err(error.to_string()),
+            };
+            if let Err(error) = shown {
+                eprintln!("seitond: could not show a reminder again, will retry: {error}");
+                self.snoozed.push(reminder);
+            }
+        }
+        report("could not save the snoozed reminders", self.save_snoozed());
+    }
+
+    fn check_upcoming(
+        &mut self,
+        store: &Mutex<Store>,
+        now: Timestamp,
+        tz: &TimeZone,
+    ) -> SignedDuration {
         let clock_went_back = now < self.done_until;
         if clock_went_back {
             self.done_until = now;
@@ -158,6 +226,10 @@ impl<N: Notifier> Reminders<N> {
         }
     }
 
+    fn save_snoozed(&self) -> io::Result<()> {
+        fs::write(&self.snoozed_file, serde_json::to_string(&self.snoozed)?)
+    }
+
     fn save(&self) -> io::Result<()> {
         fs::write(&self.file, self.done_until.to_string())
     }
@@ -178,7 +250,7 @@ fn report(what: &str, result: Result<(), impl Display>) {
 
 #[cfg(test)]
 mod tests {
-    use seiton_core::{Reminder, Task, TaskList};
+    use seiton_core::{ItemId, Reminder, Task, TaskList};
 
     use super::*;
 
@@ -298,6 +370,62 @@ mod tests {
         setup.check("08:30:00");
         setup.check("09:00:01");
         assert_eq!(setup.shown(), ["Groceries"]);
+    }
+
+    #[test]
+    fn snoozing_shows_it_again_unless_it_is_dealt_with() {
+        let mut setup = Setup::new("08:00:00");
+        setup.task("Groceries", "09:00:00", 5);
+        setup.check("09:00:01");
+        let shown = |setup: &Setup| setup.shown().len();
+        let reminder = |setup: &Setup| {
+            let day = Interval {
+                start: ts("00:00:00"),
+                end: ts("23:59:59"),
+            };
+            let store = lock(&setup.store);
+            store.reminders(day, &TimeZone::UTC).unwrap()[0].clone()
+        };
+        let snooze = |setup: &mut Setup, now: &str| {
+            let wake = Wake::default();
+            wake.snooze(reminder(setup), ts(now));
+            let seen = wake.wait(Duration::from_secs(60));
+            setup.reminders.snoozed.extend(seen.snoozed);
+        };
+
+        snooze(&mut setup, "09:00:30");
+        assert_eq!(setup.check("09:10:20").as_secs(), 10);
+        assert_eq!(shown(&setup), 1);
+        // Although the five minutes that it takes are over.
+        setup.check("09:10:30");
+        assert_eq!(shown(&setup), 2);
+        setup.check("09:30:00");
+        assert_eq!(shown(&setup), 2);
+
+        // It waits for the desktop, without keeping the computer busy.
+        snooze(&mut setup, "09:30:00");
+        setup.reminders.notifier.broken = true;
+        assert_eq!(setup.check("09:40:00"), LONGEST_WAIT);
+        setup.reminders.notifier.broken = false;
+        // Also after a restart.
+        let file = setup.reminders.file.clone();
+        setup.reminders = Reminders::new(Fake::default(), file);
+        setup.reminders.done_until = ts("09:40:00");
+        setup.check("09:40:20");
+        assert_eq!(setup.shown(), ["Groceries"]);
+
+        snooze(&mut setup, "09:41:00");
+        let ItemId::Task(id) = reminder(&setup).item else {
+            panic!("not a task");
+        };
+        let mut store = lock(&setup.store);
+        store
+            .complete_task(id, ts("09:45:00"), &TimeZone::UTC)
+            .unwrap();
+        drop(store);
+        setup.check("09:51:00");
+        assert_eq!(shown(&setup), 1);
+        assert!(setup.reminders.snoozed.is_empty());
     }
 
     #[test]

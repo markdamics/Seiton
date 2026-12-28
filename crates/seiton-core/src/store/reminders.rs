@@ -69,6 +69,46 @@ impl Store {
         Ok(due)
     }
 
+    /// A reminder that was shown before, brought up to date. `None` if there is
+    /// nothing to remind of any more: the item was deleted, done or moved.
+    pub fn refresh_reminder(
+        &self,
+        reminder: &DueReminder,
+        tz: &TimeZone,
+    ) -> Result<Option<DueReminder>> {
+        let start = reminder.time.start;
+        Ok(match reminder.item {
+            ItemId::Task(id) => {
+                let Some(task) = self.task(id)?.filter(|task| !task.is_done()) else {
+                    return Ok(None);
+                };
+                let time = task.interval(&self.settings()?, tz)?;
+                time.filter(|time| time.start == start)
+                    .map(|time| DueReminder {
+                        title: task.title,
+                        time,
+                        ..reminder.clone()
+                    })
+            }
+            ItemId::Event(id) => {
+                let mut found = None;
+                for occurrence in self.occurrences(reminder.time, tz)? {
+                    let time = occurrence.time.interval(tz)?;
+                    if occurrence.event.id == id && time.start == start {
+                        found = Some(DueReminder {
+                            title: occurrence.event.title,
+                            location: occurrence.event.location,
+                            time,
+                            ..reminder.clone()
+                        });
+                    }
+                }
+                found
+            }
+            ItemId::Mail(_) => None,
+        })
+    }
+
     fn longest_reminder(&self) -> Result<u32> {
         Ok(self.conn.query_row(
             "SELECT coalesce(max(minutes), 0) FROM (

@@ -50,7 +50,7 @@ hl.bind("SUPER + A", hl.dsp.exec_cmd("qs -c seiton ipc call seiton quickAdd"))
 hl.bind("SUPER + SHIFT + P", hl.dsp.exec_cmd("qs -c seiton ipc call seiton toggle"))
 ```
 
-For the bar, link the plugin, and then scan for plugins, turn on Seiton and add it to the bar in DankMaterialShell's settings:
+For the bar, link [the plugin](linux/dms-plugin/README.md), and then scan for plugins, turn on Seiton and add it to the bar in DankMaterialShell's settings:
 
 ```sh
 ln -s "$PWD/linux/dms-plugin" ~/.config/dms/plugins/seiton
@@ -61,6 +61,21 @@ The app and the plugin are links, so keep this folder where it is.
 Then try `seiton add Call the bank tomorrow 14:00 for 20 min` and `seiton agenda tomorrow`.
 
 After an update, run the two `cargo install` lines again and then `systemctl --user restart seitond seiton-app`.
+
+### Restoring a backup
+
+`seitond` copies the database to `~/.local/share/seiton/backups` once a day and keeps the latest 30 copies. To go back to one, which loses every change made since then:
+
+```sh
+systemctl --user stop seitond
+cd ~/.local/share/seiton
+mkdir before-restoring
+mv seiton.db* before-restoring/
+cp backups/seiton-2026-12-28.db seiton.db
+systemctl --user start seitond
+```
+
+They are on the same disk, so they don't help when that is lost.
 
 ## Development
 

@@ -17,6 +17,8 @@ unsafe_code = "forbid"
 seiton-api = { path = "crates/seiton-api" }
 seiton-core = { path = "crates/seiton-core" }
 clap = { version = "4", features = ["derive"] }
+# Only to read streams of D-Bus signals.
+futures-util = { version = "0.3", default-features = false }
 # The bundled time zone database is a fallback for systems without one.
 jiff = { version = "1.1", features = ["serde", "tzdb-bundle-always"] }
 # rrule takes chrono types. They stay inside seiton-core's recurrence module.

@@ -233,3 +233,61 @@ fn stops_cleanly_and_recovers_from_a_crash() {
     assert!(service.process.wait().unwrap().success());
     assert!(!service.socket().exists());
 }
+
+#[test]
+fn a_draft_is_only_saved_by_the_client() {
+    let service = Service::start();
+    let mut client = service.client();
+    let day = "2099-12-31";
+    let draft = client.call("draft_task", json!({"text": "Gym 14:00", "day": day}));
+    assert_eq!(client.call("open_tasks", Value::Null), json!([]));
+    // Sending it twice, as after a lost reply, doesn't add it twice.
+    client.call("save_task", draft.clone());
+    client.call("save_task", draft.clone());
+    let tasks = client.call("open_tasks", Value::Null);
+    assert_eq!(tasks.as_array().unwrap().len(), 1);
+    assert_eq!(tasks[0]["id"], draft["id"]);
+    let agenda = client.call("agenda", json!({"from": day, "days": 1}));
+    assert_eq!(agenda["tasks"], tasks);
+
+    let event = client.call("draft_event", json!({"text": "Lunch 12:00", "day": day}));
+    let agenda = client.call("agenda", json!({"from": day, "days": 1}));
+    assert_eq!(agenda["occurrences"], json!([]));
+    client.call("save_event", event.clone());
+    let found = client.call("next_occurrence", json!({"id": event["id"]}));
+    assert_eq!(found["time"], event["time"]);
+}
+
+#[test]
+fn mistakes_can_be_undone() {
+    let service = Service::start();
+    let mut client = service.client();
+    client.call("quick_add_task", json!({"text": "Gym every day 8:00"}));
+    // As stored, in whole seconds.
+    let before = client.call("open_tasks", Value::Null)[0].clone();
+    let next = client.call("complete_task", json!({"id": before["id"]}));
+    let undone = client.call("undo_complete", json!({"before": before, "next": next}));
+    assert_eq!(undone, true);
+    assert_eq!(client.call("open_tasks", Value::Null), json!([before]));
+
+    let deleted = client.call("delete_list", json!({"id": before["list_id"]}));
+    assert_eq!(client.call("open_tasks", Value::Null), json!([]));
+    client.call("restore_list", deleted);
+    assert_eq!(client.call("open_tasks", Value::Null), json!([before]));
+}
+
+#[test]
+fn makes_a_backup_when_it_starts() {
+    let service = Service::start();
+    let folder = service.folder.path().join("seiton/backups");
+    service.wait_for(|_| {
+        std::fs::read_dir(&folder).is_ok_and(|mut files| {
+            files.any(|f| {
+                f.unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("seiton-")
+            })
+        })
+    });
+}

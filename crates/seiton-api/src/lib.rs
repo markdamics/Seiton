@@ -9,8 +9,8 @@ use std::{env, io, path::PathBuf};
 
 use jiff::{Timestamp, civil::Date};
 use seiton_core::{
-    Calendar, CalendarId, Event, EventId, ListId, MailId, Occurrence, SearchKind, Settings, Task,
-    TaskId, TaskList,
+    Calendar, CalendarId, DeletedCalendar, DeletedList, Event, EventId, ListId, MailId, Occurrence,
+    SearchKind, Settings, Task, TaskId, TaskList,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -60,8 +60,23 @@ pub enum Request {
     },
 
     /// [`QuickAdd`](seiton_core::QuickAdd): how the text is understood, without saving anything
+    ///
+    /// `day` is the day the user is looking at, for a time without a date.
     ParseQuickAdd {
         text: String,
+        day: Option<Date>,
+    },
+    /// The [`Task`] that `quick_add_task` would add, without saving it
+    DraftTask {
+        text: String,
+        list_id: Option<ListId>,
+        day: Option<Date>,
+    },
+    /// The [`Event`] that `quick_add_event` would add, without saving it
+    DraftEvent {
+        text: String,
+        calendar_id: Option<CalendarId>,
+        day: Option<Date>,
     },
     /// The new [`Task`]. Without a list, it goes to the oldest one.
     QuickAddTask {
@@ -98,6 +113,13 @@ pub enum Request {
     ReopenTask {
         id: TaskId,
     },
+    /// Takes back `complete_task` for a repeating task: `next` is what that
+    /// returned. Whether the next one is gone, as a boolean; one that was
+    /// changed since then stays.
+    UndoComplete {
+        before: Box<Task>,
+        next: Box<Task>,
+    },
     /// Plans the task in the first free time. The [`Timestamp`], or `null` if
     /// nothing is free.
     PlanTask {
@@ -106,6 +128,11 @@ pub enum Request {
 
     /// [`Event`] or `null`
     Event {
+        id: EventId,
+    },
+    /// The [`Occurrence`] that is going on or comes next, or else the last one.
+    /// `null` if there is none.
+    NextOccurrence {
         id: EventId,
     },
     /// The [`EventId`] under which it is stored. That is the one it came with,
@@ -125,17 +152,21 @@ pub enum Request {
     SaveCalendar(Calendar),
     /// The [`Calendar`] with the edit applied
     UpdateCalendar(Edit<Calendar>),
-    /// Also deletes the calendar's events.
+    /// Also deletes the calendar's events. The [`DeletedCalendar`], or `null`
+    /// if there was none.
     DeleteCalendar {
         id: CalendarId,
     },
+    RestoreCalendar(DeletedCalendar),
     /// A list of [`TaskList`]
     Lists,
     SaveList(TaskList),
-    /// Also deletes the list's tasks.
+    /// Also deletes the list's tasks. The [`DeletedList`], or `null` if there
+    /// was none.
     DeleteList {
         id: ListId,
     },
+    RestoreList(DeletedList),
     /// [`Mail`](seiton_core::Mail) or `null`
     Mail {
         id: MailId,

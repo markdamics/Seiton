@@ -13,11 +13,14 @@ use std::{
 
 use jiff::{Timestamp, ToSpan, ZonedDateTime, civil::Date, tz::TimeZone};
 use seiton_api::{Agenda, Change, Request, ServerMessage};
-use seiton_core::{Calendar, CalendarId, Interval, ListId, QuickAdd, Settings, Store, TaskList};
+use seiton_core::{
+    Calendar, CalendarId, DueReminder, Event, Interval, ItemId, ListId, QuickAdd, Settings, Store,
+    Task, TaskList,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{reminders::Wake, secrets};
+use crate::{notifications::Action, reminders::Wake, secrets};
 
 /// Messages that may wait for a client before it counts as stuck.
 const QUEUE: usize = 64;
@@ -134,6 +137,22 @@ impl Server {
         Ok(())
     }
 
+    /// A button on a reminder was pressed.
+    pub fn answer_reminder(&self, action: Action, reminder: DueReminder) {
+        let now = ZonedDateTime::now();
+        match (action, reminder.item) {
+            (Action::Done, ItemId::Task(id)) => {
+                let result = lock(&self.store).complete_task(id, now.timestamp(), now.time_zone());
+                match result {
+                    Ok(_) => self.announce(&[Change::Tasks]),
+                    Err(error) => eprintln!("seitond: could not mark a task done: {error}"),
+                }
+            }
+            (Action::Done, _) => {}
+            (Action::Snooze, _) => self.wake.snooze(reminder, now.timestamp()),
+        }
+    }
+
     fn unsubscribe(&self, stream: &Arc<UnixStream>) {
         lock(&self.subscribers).retain(|s| !Arc::ptr_eq(&s.stream, stream));
     }
@@ -180,31 +199,27 @@ impl Server {
             } => json(store().suggest_starts(day, minutes, now.timestamp(), limit, tz)?),
             Request::Search { kind, text, limit } => json(store().search(kind, &text, limit)?),
 
-            Request::ParseQuickAdd { text } => {
+            Request::ParseQuickAdd { text, day } => {
                 let week_start = store().settings()?.week_start;
-                json(QuickAdd::parse(&text, &now, week_start))
+                json(QuickAdd::parse_on(&text, day, &now, week_start))
             }
+            Request::DraftTask { text, list_id, day } => {
+                json(draft_task(&mut store(), &text, list_id, day, &now)?)
+            }
+            Request::DraftEvent {
+                text,
+                calendar_id,
+                day,
+            } => json(draft_event(&mut store(), &text, calendar_id, day, &now)?),
             Request::QuickAddTask { text, list_id } => {
                 let mut store = store();
-                let settings = store.settings()?;
-                let list_id = match list_id {
-                    Some(id) => id,
-                    None => default_list(&mut store)?,
-                };
-                let task =
-                    parse_titled(&text, &now, &settings)?.into_task(list_id, &now, &settings)?;
+                let task = draft_task(&mut store, &text, list_id, None, &now)?;
                 store.save_task(&task)?;
                 json(task)
             }
             Request::QuickAddEvent { text, calendar_id } => {
                 let mut store = store();
-                let settings = store.settings()?;
-                let calendar_id = match calendar_id {
-                    Some(id) => id,
-                    None => default_calendar(&mut store)?,
-                };
-                let event =
-                    parse_titled(&text, &now, &settings)?.into_event(calendar_id, tz, &settings)?;
+                let event = draft_event(&mut store, &text, calendar_id, None, &now)?;
                 store.save_event(&event)?;
                 json(event)
             }
@@ -217,9 +232,13 @@ impl Server {
             Request::DeleteTask { id } => json(store().delete_task(id)?),
             Request::CompleteTask { id } => json(store().complete_task(id, now.timestamp(), tz)?),
             Request::ReopenTask { id } => json(store().reopen_task(id)?),
+            Request::UndoComplete { before, next } => json(store().undo_complete(&before, &next)?),
             Request::PlanTask { id } => json(store().plan_task(id, now.timestamp(), tz)?),
 
             Request::Event { id } => json(store().event(id)?),
+            Request::NextOccurrence { id } => {
+                json(store().next_occurrence(id, now.timestamp(), tz)?)
+            }
             Request::SaveEvent(event) => json(store().save_event(&event)?),
             Request::UpdateEvent(edit) => json(store().update_event(&edit.before, &edit.after)?),
             Request::DeleteEvent { id } => json(store().delete_event(id)?),
@@ -231,9 +250,11 @@ impl Server {
                 json(store().update_calendar(&edit.before, &edit.after)?)
             }
             Request::DeleteCalendar { id } => json(store().delete_calendar(id)?),
+            Request::RestoreCalendar(deleted) => json(store().restore_calendar(&deleted)?),
             Request::Lists => json(store().lists()?),
             Request::SaveList(list) => json(store().save_list(&list)?),
             Request::DeleteList { id } => json(store().delete_list(id)?),
+            Request::RestoreList(deleted) => json(store().restore_list(&deleted)?),
             Request::Mail { id } => json(store().mail(id)?),
             Request::Settings => json(store().settings()?),
             Request::SaveSettings(settings) => json(store().save_settings(&settings)?),
@@ -270,6 +291,7 @@ fn changes(request: &Request) -> &'static [Change] {
         | Request::DeleteTask { .. }
         | Request::CompleteTask { .. }
         | Request::ReopenTask { .. }
+        | Request::UndoComplete { .. }
         | Request::PlanTask { .. } => &[Change::Tasks],
         Request::QuickAddEvent { .. }
         | Request::SaveEvent(_)
@@ -277,9 +299,11 @@ fn changes(request: &Request) -> &'static [Change] {
         | Request::DeleteEvent { .. }
         | Request::CancelOccurrence(_) => &[Change::Events],
         Request::SaveCalendar(_) | Request::UpdateCalendar(_) => &[Change::Calendars],
-        Request::DeleteCalendar { .. } => &[Change::Calendars, Change::Events],
+        Request::DeleteCalendar { .. } | Request::RestoreCalendar(_) => {
+            &[Change::Calendars, Change::Events]
+        }
         Request::SaveList(_) => &[Change::Lists],
-        Request::DeleteList { .. } => &[Change::Lists, Change::Tasks],
+        Request::DeleteList { .. } | Request::RestoreList(_) => &[Change::Lists, Change::Tasks],
         Request::SaveSettings(_) | Request::UpdateSettings(_) => &[Change::Settings],
         Request::Version
         | Request::Subscribe
@@ -288,10 +312,13 @@ fn changes(request: &Request) -> &'static [Change] {
         | Request::SuggestStarts { .. }
         | Request::Search { .. }
         | Request::ParseQuickAdd { .. }
+        | Request::DraftTask { .. }
+        | Request::DraftEvent { .. }
         | Request::Task { .. }
         | Request::OpenTasks
         | Request::DoneTasks { .. }
         | Request::Event { .. }
+        | Request::NextOccurrence { .. }
         | Request::Calendars
         | Request::Lists
         | Request::Mail { .. }
@@ -306,8 +333,47 @@ fn json(value: impl Serialize) -> Result<Value> {
     Ok(serde_json::to_value(value)?)
 }
 
-fn parse_titled(text: &str, now: &ZonedDateTime, settings: &Settings) -> Result<QuickAdd> {
-    let parsed = QuickAdd::parse(text, now, settings.week_start);
+/// The task described by `text`, not saved yet.
+fn draft_task(
+    store: &mut Store,
+    text: &str,
+    list_id: Option<ListId>,
+    day: Option<Date>,
+    now: &ZonedDateTime,
+) -> Result<Task> {
+    let settings = store.settings()?;
+    let parsed = parse_titled(text, day, now, &settings)?;
+    let list_id = match list_id {
+        Some(id) => id,
+        None => default_list(store)?,
+    };
+    Ok(parsed.into_task(list_id, now, &settings)?)
+}
+
+/// The event described by `text`, not saved yet.
+fn draft_event(
+    store: &mut Store,
+    text: &str,
+    calendar_id: Option<CalendarId>,
+    day: Option<Date>,
+    now: &ZonedDateTime,
+) -> Result<Event> {
+    let settings = store.settings()?;
+    let parsed = parse_titled(text, day, now, &settings)?;
+    let calendar_id = match calendar_id {
+        Some(id) => id,
+        None => default_calendar(store)?,
+    };
+    Ok(parsed.into_event(calendar_id, now.time_zone(), &settings)?)
+}
+
+fn parse_titled(
+    text: &str,
+    day: Option<Date>,
+    now: &ZonedDateTime,
+    settings: &Settings,
+) -> Result<QuickAdd> {
+    let parsed = QuickAdd::parse_on(text, day, now, settings.week_start);
     if parsed.title.is_empty() {
         return Err("it needs a title".into());
     }

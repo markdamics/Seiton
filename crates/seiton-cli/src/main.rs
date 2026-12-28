@@ -131,7 +131,7 @@ fn run(command: Command) -> Result<()> {
         } => {
             let text = text.join(" ");
             if dry_run {
-                let parsed: QuickAdd = client.call(&Request::ParseQuickAdd { text })?;
+                let parsed: QuickAdd = client.call(&Request::ParseQuickAdd { text, day: None })?;
                 println!("{}", serde_json::to_string_pretty(&parsed)?);
             } else if event {
                 let calendars: Vec<Calendar> = client.call(&Request::Calendars)?;

@@ -3,10 +3,14 @@
     "name": "Seiton",
     "description": "What is going on now and next, from the Seiton day planner",
     "version": "0.1.0",
-    "author": "Seiton",
+    "author": "markdamics",
+    "license": "MIT",
     "type": "widget",
     "capabilities": ["dankbar-widget"],
     "component": "./SeitonWidget.qml",
+    "startupCheck": "./StartupCheck.qml",
     "icon": "event_note",
-    "permissions": []
+    "requires_dms": ">=2.0.0",
+    "dependencies": ["seitond", "quickshell"],
+    "permissions": ["process"]
 }

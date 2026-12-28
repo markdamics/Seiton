@@ -142,13 +142,65 @@ TestCase {
         compare(groups.map(g => g.name), ["Needs a time", "Earlier", "Today", "Later", "Done today"]);
     }
 
+    function test_unfinished() {
+        const open = [task("Loose"), task("Whole day", null, { planned_day: "2026-12-27" }),
+            task("Old", "2026-12-20 09:00"), task("Past midnight", "2026-12-27 23:45"),
+            task("Until midnight", "2026-12-27 23:30"), task("This morning", "2026-12-28 00:00"),
+            task("Today", null, { planned_day: today })];
+        compare(Items.unfinished(open, settings, today).map(e => e.title), ["Old", "Whole day", "Until midnight"]);
+    }
+
+    function test_done_groups() {
+        const done = (title, when) => task(title, null, { completed_at: local(when).toISOString() });
+        const all = [done("Old", "2026-12-20 09:00"), done("Early", "2026-12-28 00:00"),
+            done("Late", "2026-12-27 23:59"), done("Now", "2026-12-28 10:00")];
+        const groups = Items.doneGroups(all, settings, today);
+        compare(groups.map(g => g.name), ["Today", "Yesterday", "Sun 20 December"]);
+        compare(groups[0].entries.map(e => e.title), ["Now", "Early"]);
+        verify(groups[0].entries[0].done);
+        compare(Items.doneGroups([], settings, today), []);
+    }
+
     function test_repeats() {
         compare(Items.repeatName("FREQ=WEEKLY"), "Every week");
-        compare(Items.repeatName("FREQ=DAILY;COUNT=9"), "Every day, custom");
+        compare(Items.repeatName("FREQ=DAILY;COUNT=9"), "Every day, 9 times");
+        compare(Items.repeatName("FREQ=WEEKLY;INTERVAL=3;BYDAY=MO,WE;UNTIL=20270303"), "Every 3 weeks on Mon, Wed until 3 Mar 2027");
+        compare(Items.repeatName("FREQ=MONTHLY;BYMONTHDAY=-1"), "Every month, custom");
         const repeat = { rule: "FREQ=DAILY", except: ["2026-12-29T09:00:00"] };
         compare(Items.withRule(repeat, "FREQ=DAILY"), repeat);
         compare(Items.withRule(repeat, "FREQ=WEEKLY").except, []);
         compare(Items.withRule(repeat, ""), null);
+        // What was cancelled stays so when only the end is changed.
+        compare(Items.withRule(repeat, "FREQ=DAILY;UNTIL=20270101").except, repeat.except);
+    }
+
+    function test_rules() {
+        // Nothing gets lost, whatever is in it.
+        for (const rule of ["FREQ=DAILY", "FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE,SU;UNTIL=20270303", "FREQ=WEEKLY;COUNT=4",
+            "FREQ=MONTHLY;BYDAY=2MO;BYSETPOS=1", ""])
+            compare(Items.writeRule(Items.readRule(rule)), rule);
+        for (const known of Items.REPEATS)
+            compare(Items.endlessRule(known.rule), known.rule);
+        const parts = Items.readRule("FREQ=WEEKLY;BYDAY=SU,MO;COUNT=4");
+        compare(Items.writeRule(Object.assign(parts, { until: "2027-03-03" })), "FREQ=WEEKLY;BYDAY=MO,SU;UNTIL=20270303");
+        compare(Items.changeRule("FREQ=DAILY;UNTIL=20270303", "FREQ=YEARLY"), "FREQ=YEARLY;UNTIL=20270303");
+        compare(Items.changeRule("FREQ=DAILY;UNTIL=20270303", ""), "");
+        const until = local("2027-03-03 12:00").toISOString().replace(/[-:]|\.000/g, "");
+        compare(Items.readRule("FREQ=DAILY;UNTIL=" + until).until, "2027-03-03");
+        compare(Items.ruleDay(today), "MO");
+    }
+
+    function test_months() {
+        compare(Items.addMonths("2026-12-31", 2), "2027-02-28");
+        compare(Items.addMonths("2026-03-31", -1), "2026-02-28");
+        compare(Items.addMonths("2026-01-15", -1), "2025-12-15");
+        compare(Items.addMonths("2028-02-29", 12), "2029-02-28");
+        const december = Items.monthDays(today, "monday");
+        compare([december[0], december[december.length - 1], december.length], ["2026-11-30", "2027-01-03", 35]);
+        // Exactly four weeks.
+        compare(Items.monthDays("2027-02-10", "monday").length, 28);
+        compare(Items.monthDays("2027-02-10", "sunday")[0], "2027-01-31");
+        compare(Items.monthDays("2026-08-10", "monday").length, 42);
     }
 
     function test_ids() {

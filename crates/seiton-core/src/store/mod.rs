@@ -14,10 +14,11 @@ use std::{path::Path, time::Duration};
 
 use jiff::Timestamp;
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
 
 use crate::{
-    Calendar, CalendarId, DeviceId, Error, ListId, Mail, MailId, Result, Settings, TaskList,
-    model::ItemId,
+    Calendar, CalendarId, DeviceId, Error, Event, ListId, Mail, MailId, Result, Settings, Task,
+    TaskList, model::ItemId,
 };
 use changes::{Changes, Fields, to_fields};
 use sql::{seconds, timestamp};
@@ -37,6 +38,20 @@ const MIGRATIONS: &[&str] = &[
 
 /// There is only one set of settings.
 const SETTINGS_ID: Uuid = Uuid::nil();
+
+/// A list that was deleted, with its tasks, to undo that.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeletedList {
+    pub list: TaskList,
+    pub tasks: Vec<Task>,
+}
+
+/// A calendar that was deleted, with its events, to undo that.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeletedCalendar {
+    pub calendar: Calendar,
+    pub events: Vec<Event>,
+}
 
 pub struct Store {
     conn: Connection,
@@ -80,13 +95,32 @@ impl Store {
                 "INSERT INTO this_device (id, device_id) VALUES (1, ?1)",
                 [DeviceId::new()],
             )?;
-            record_everything(&Changes::start(&tx, now)?)?;
+            // A restored backup has its record of changes already. Recording
+            // it again would make old settings look newer than they are.
+            if !tx.query_row("SELECT EXISTS (SELECT 1 FROM seen)", [], |row| row.get(0))? {
+                record_everything(&Changes::start(&tx, now)?)?;
+            }
         }
         tx.commit()?;
         Ok(Self {
             conn,
             clock: Box::new(clock),
         })
+    }
+
+    /// Writes a copy of the whole database to `path`, where there must not be a
+    /// file yet. The copy has no device id, so it gets a new one when it is
+    /// opened. Two databases must never make changes under the same id.
+    pub fn back_up(&self, path: &Path) -> Result<()> {
+        let name = path
+            .to_str()
+            .ok_or(Error::Invalid("the path of the backup isn't valid text"))?;
+        self.conn.execute("VACUUM INTO ?1", [name])?;
+        let copy = Connection::open(path)?;
+        // Otherwise a crash could leave a second file behind.
+        copy.pragma_update(None, "journal_mode", "MEMORY")?;
+        copy.execute("DELETE FROM this_device", [])?;
+        Ok(())
     }
 
     /// Runs `change` in a transaction. Everything that changes synced data must
@@ -121,16 +155,45 @@ impl Store {
         self.write(|changes| save_calendar(changes, calendar))
     }
 
-    /// Also deletes the calendar's events.
-    pub fn delete_calendar(&mut self, id: CalendarId) -> Result<()> {
+    /// Also deletes the calendar's events. Returns all of it, for
+    /// [`restore_calendar`](Self::restore_calendar), or `None` if there is no
+    /// such calendar.
+    pub fn delete_calendar(&mut self, id: CalendarId) -> Result<Option<DeletedCalendar>> {
         self.write(|changes| {
-            for event in events::load_events(changes.conn, "calendar_id = ?1", [id])? {
+            let calendars = load_calendars(changes.conn)?;
+            let Some(calendar) = calendars.into_iter().find(|c| c.id == id) else {
+                return Ok(None);
+            };
+            // A replaced occurrence refers to its series, which comes first.
+            let filter = "calendar_id = ?1 ORDER BY series_id IS NOT NULL";
+            let mut events = events::load_events(changes.conn, filter, [id])?;
+            // Occurrences go with their series, even from another calendar.
+            let series: Vec<_> = events.iter().map(|event| event.id).collect();
+            for series in series {
+                for event in events::load_events(changes.conn, "series_id = ?1", [series])? {
+                    if event.calendar_id != id {
+                        events.push(event);
+                    }
+                }
+            }
+            for event in &events {
                 events::delete_event(changes, event.id)?;
             }
             changes.forget(ItemKind::Calendar, id.0)?;
             changes
                 .conn
                 .execute("DELETE FROM calendars WHERE id = ?1", [id])?;
+            Ok(Some(DeletedCalendar { calendar, events }))
+        })
+    }
+
+    /// Brings back a calendar and what was in it.
+    pub fn restore_calendar(&mut self, deleted: &DeletedCalendar) -> Result<()> {
+        self.write(|changes| {
+            save_calendar(changes, &deleted.calendar)?;
+            for event in &deleted.events {
+                events::save_event(changes, event)?;
+            }
             Ok(())
         })
     }
@@ -143,16 +206,33 @@ impl Store {
         self.write(|changes| save_list(changes, list))
     }
 
-    /// Also deletes the list's tasks.
-    pub fn delete_list(&mut self, id: ListId) -> Result<()> {
+    /// Also deletes the list's tasks. Returns all of it, for
+    /// [`restore_list`](Self::restore_list), or `None` if there is no such list.
+    pub fn delete_list(&mut self, id: ListId) -> Result<Option<DeletedList>> {
         self.write(|changes| {
-            for task in tasks::load_tasks(changes.conn, "list_id = ?1", [id])? {
+            let lists = load_lists(changes.conn)?;
+            let Some(list) = lists.into_iter().find(|l| l.id == id) else {
+                return Ok(None);
+            };
+            let tasks = tasks::load_tasks(changes.conn, "list_id = ?1", [id])?;
+            for task in &tasks {
                 tasks::delete_task(changes, task.id)?;
             }
             changes.forget(ItemKind::List, id.0)?;
             changes
                 .conn
                 .execute("DELETE FROM lists WHERE id = ?1", [id])?;
+            Ok(Some(DeletedList { list, tasks }))
+        })
+    }
+
+    /// Brings back a list and what was in it.
+    pub fn restore_list(&mut self, deleted: &DeletedList) -> Result<()> {
+        self.write(|changes| {
+            save_list(changes, &deleted.list)?;
+            for task in &deleted.tasks {
+                tasks::save_task(changes, task)?;
+            }
             Ok(())
         })
     }

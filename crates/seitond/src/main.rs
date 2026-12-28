@@ -1,5 +1,6 @@
 //! Keeps the database, answers clients on a Unix socket and shows reminders.
 
+mod backups;
 mod notifications;
 mod reminders;
 mod secrets;
@@ -48,10 +49,8 @@ fn run() -> Result<(), Box<dyn Error>> {
         return Err("already running".into());
     }
 
-    let store = Store::open(
-        folder("XDG_DATA_HOME", ".local/share")?.join("seiton.db"),
-        Timestamp::now,
-    )?;
+    let data = folder("XDG_DATA_HOME", ".local/share")?;
+    let store = Store::open(data.join("seiton.db"), Timestamp::now)?;
     let reminded = folder("XDG_STATE_HOME", ".local/state")?.join("reminded-until");
     let server = Arc::new(Server::new(store)?);
 
@@ -62,9 +61,20 @@ fn run() -> Result<(), Box<dyn Error>> {
         let server = Arc::clone(&server);
         move || server.listen(&listener)
     });
+    // Not waited for at the end: a backup that isn't finished doesn't count.
+    thread::spawn({
+        let server = Arc::clone(&server);
+        move || backups::run(&server.store, &data.join("backups"))
+    });
     let reminders = thread::spawn({
         let server = Arc::clone(&server);
-        move || Reminders::new(Desktop::default(), reminded).run(&server.store, &server.wake)
+        move || {
+            let desktop = Desktop::new({
+                let server = Arc::clone(&server);
+                move |action, reminder| server.answer_reminder(action, reminder)
+            });
+            Reminders::new(desktop, reminded).run(&server.store, &server.wake)
+        }
     });
     tell_systemd_ready()?;
 

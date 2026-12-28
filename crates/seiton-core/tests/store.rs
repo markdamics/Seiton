@@ -420,3 +420,180 @@ fn a_task_can_take_the_whole_day() {
     assert_eq!(stored.planned_day, None);
     assert_eq!(stored.planned_at, timed.planned_at);
 }
+
+#[test]
+fn undoing_a_repeating_task_leaves_nothing_behind() {
+    let mut world = World::new();
+    let mut task = world.task("Gym", "2026-12-28T08:15", 45);
+    let mut repeat = Recurrence::new("FREQ=WEEKLY;COUNT=4").unwrap();
+    repeat.except.push("2027-01-11T08:15:00".parse().unwrap());
+    task.repeat = Some(repeat);
+    task.steps = vec![Step::new("Pack")];
+    world.store.save_task(&task).unwrap();
+
+    // Not a whole second, which is all that is stored.
+    let now = ts("2026-12-28T09:00") + jiff::SignedDuration::from_millis(1);
+    let store = &mut world.store;
+    // The second time shows that the first left nothing behind.
+    for _ in 0..2 {
+        let next = store.complete_task(task.id, now, &tz()).unwrap().unwrap();
+        assert!(store.undo_complete(&task, &next).unwrap());
+        assert_eq!(store.open_tasks().unwrap(), [task.clone()]);
+    }
+
+    // What was done to the next one since then isn't lost.
+    let next = store.complete_task(task.id, now, &tz()).unwrap().unwrap();
+    let mut edited = next.clone();
+    edited.notes = "Bring a towel".into();
+    store.save_task(&edited).unwrap();
+    assert!(!store.undo_complete(&task, &next).unwrap());
+    let reopened = store.task(task.id).unwrap().unwrap();
+    assert!(!reopened.is_done() && reopened.repeat.is_none());
+    assert_eq!(store.task(next.id).unwrap(), Some(edited));
+}
+
+#[test]
+fn the_next_occurrence_is_the_one_to_show() {
+    let mut world = World::new();
+    let mut event = world.new_event("Class", "2026-09-07T09:00", 60);
+    event.repeat = Some(Recurrence::new("FREQ=WEEKLY;UNTIL=20270118").unwrap());
+    world.store.save_event(&event).unwrap();
+    let next = |world: &World, id, now: &str| {
+        let found = world.store.next_occurrence(id, ts(now), &tz()).unwrap();
+        found.map(|o| {
+            tz().to_datetime(o.time.interval(&tz()).unwrap().start)
+                .to_string()
+        })
+    };
+    let is = |start: &str| Some(format!("{start}:00"));
+    assert_eq!(
+        next(&world, event.id, "2026-01-01T00:00"),
+        is("2026-09-07T09:00")
+    );
+    assert_eq!(
+        next(&world, event.id, "2026-12-28T09:59"),
+        is("2026-12-28T09:00")
+    );
+    assert_eq!(
+        next(&world, event.id, "2026-12-28T10:00"),
+        is("2027-01-04T09:00")
+    );
+    // The last one, once all are over.
+    assert_eq!(
+        next(&world, event.id, "2027-06-01T00:00"),
+        is("2027-01-18T09:00")
+    );
+
+    // Cancelling what was found is not about the first one.
+    let found = world
+        .store
+        .next_occurrence(event.id, ts("2026-12-28T10:00"), &tz());
+    world
+        .store
+        .cancel_occurrence(&found.unwrap().unwrap())
+        .unwrap();
+    assert_eq!(
+        next(&world, event.id, "2026-12-28T10:00"),
+        is("2027-01-11T09:00")
+    );
+    assert_eq!(
+        next(&world, event.id, "2026-01-01T00:00"),
+        is("2026-09-07T09:00")
+    );
+
+    // A moved one is an event of its own.
+    let mut moved = world.new_event("Class", "2027-01-12T14:00", 60);
+    moved.replaces = Some(Replaces {
+        series: event.id,
+        original_start: "2027-01-11T09:00:00".parse().unwrap(),
+    });
+    moved.id = world.store.save_event(&moved).unwrap();
+    assert_eq!(
+        next(&world, event.id, "2026-12-28T10:00"),
+        is("2027-01-18T09:00")
+    );
+    assert_eq!(
+        next(&world, moved.id, "2026-12-28T10:00"),
+        is("2027-01-12T14:00")
+    );
+    world.store.delete_event(event.id).unwrap();
+    assert_eq!(next(&world, event.id, "2026-12-28T10:00"), None);
+}
+
+#[test]
+fn a_deleted_list_or_calendar_can_be_restored() {
+    let mut world = World::design_week();
+    let mut done = world.task("Laundry", "2026-12-27T10:00", 30);
+    done.steps = vec![Step::new("Whites")];
+    done.completed_at = Some(ts("2026-12-27T11:00"));
+    world.store.save_task(&done).unwrap();
+    let mut series = world.new_event("Class", "2026-12-28T09:00", 60);
+    series.repeat = Some(Recurrence::new("FREQ=DAILY;COUNT=3").unwrap());
+    world.store.save_event(&series).unwrap();
+    // Its series is about to go, although it is in another calendar itself.
+    let other = seiton_core::Calendar::new("Other", "#000000");
+    world.store.save_calendar(&other).unwrap();
+    let mut moved = world.new_event("Class", "2026-12-29T18:00", 60);
+    moved.calendar_id = other.id;
+    moved.replaces = Some(Replaces {
+        series: series.id,
+        original_start: "2026-12-29T09:00:00".parse().unwrap(),
+    });
+    world.store.save_event(&moved).unwrap();
+
+    let week = range("2026-12-27T00:00", "2027-01-03T00:00");
+    let everything = |store: &Store| {
+        (
+            store.lists().unwrap(),
+            store.calendars().unwrap(),
+            store.planned_tasks(week, &tz()).unwrap(),
+            store.occurrences(week, &tz()).unwrap(),
+        )
+    };
+    let before = everything(&world.store);
+    let list = world.store.delete_list(world.list.id).unwrap().unwrap();
+    let calendar = world
+        .store
+        .delete_calendar(world.calendar.id)
+        .unwrap()
+        .unwrap();
+    let (_, _, tasks, events) = everything(&world.store);
+    assert!(tasks.is_empty() && events.is_empty());
+    assert_eq!(world.store.delete_list(world.list.id).unwrap(), None);
+
+    world.store.restore_list(&list).unwrap();
+    world.store.restore_calendar(&calendar).unwrap();
+    assert_eq!(everything(&world.store), before);
+}
+
+#[test]
+fn a_backup_opens_as_another_device() {
+    let path = std::env::temp_dir().join(format!("seiton-test-{}.db", MailId::new()));
+    let mut world = World::design_week();
+    let mut settings = world.store.settings().unwrap();
+    settings.task_minutes = 45;
+    world.store.save_settings(&settings).unwrap();
+    world.store.back_up(&path).unwrap();
+    // Never over something else.
+    assert!(world.store.back_up(&path).is_err());
+
+    let restored = Store::open(&path, || ts("2026-12-30T12:00")).unwrap();
+    assert_eq!(
+        restored.open_tasks().unwrap(),
+        world.store.open_tasks().unwrap()
+    );
+    assert_eq!(restored.settings().unwrap(), settings);
+    assert_ne!(
+        restored.device_id().unwrap(),
+        world.store.device_id().unwrap()
+    );
+    // Opening it is no change that another device would have to take over.
+    let seen = world.store.seen().unwrap();
+    assert!(restored.changes_since(&seen).unwrap().fields.is_empty());
+    let id = restored.device_id().unwrap();
+    drop(restored);
+    let again = Store::open(&path, Timestamp::now).unwrap();
+    assert_eq!(again.device_id().unwrap(), id);
+    drop(again);
+    std::fs::remove_file(path).unwrap();
+}

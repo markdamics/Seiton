@@ -21,4 +21,6 @@ pub use planner::Interval;
 pub use quick_add::QuickAdd;
 pub use recurrence::Recurrence;
 pub use settings::Settings;
-pub use store::{Delta, DueReminder, ItemKind, SearchHit, SearchKind, Seen, Store};
+pub use store::{
+    DeletedCalendar, DeletedList, Delta, DueReminder, ItemKind, SearchHit, SearchKind, Seen, Store,
+};

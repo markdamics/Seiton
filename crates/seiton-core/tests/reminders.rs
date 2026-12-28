@@ -127,3 +127,22 @@ fn an_absurd_reminder_is_ignored() {
         ["12-28 08:50 Class"]
     );
 }
+
+#[test]
+fn a_reminder_is_out_of_date_once_the_item_moved() {
+    let mut world = World::new();
+    let mut event = world.new_event("Class", "2026-12-28T09:00", 60);
+    event.repeat = Some(seiton_core::Recurrence::new("FREQ=DAILY").unwrap());
+    event.reminders = vec![Reminder { minutes_before: 0 }];
+    world.store.save_event(&event).unwrap();
+    let day = range("2026-12-29T00:00", "2026-12-30T00:00");
+    let old = world.store.reminders(day, &tz()).unwrap().remove(0);
+    event.title = "Lecture".into();
+    world.store.save_event(&event).unwrap();
+    let new = world.store.refresh_reminder(&old, &tz()).unwrap().unwrap();
+    assert_eq!((&*new.title, new.time), ("Lecture", old.time));
+
+    let occurrence = world.store.occurrences(day, &tz()).unwrap().remove(0);
+    world.store.cancel_occurrence(&occurrence).unwrap();
+    assert_eq!(world.store.refresh_reminder(&old, &tz()).unwrap(), None);
+}

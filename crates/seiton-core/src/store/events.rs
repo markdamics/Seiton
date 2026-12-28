@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use jiff::{SignedDuration, ToSpan, civil::DateTime, tz::TimeZone};
+use jiff::{SignedDuration, Timestamp, ToSpan, civil::DateTime, tz::TimeZone};
 use rusqlite::{Connection, Params, Row, params};
 
 use super::{
@@ -120,6 +120,46 @@ impl Store {
             .into_iter()
             .map(|(_, occurrence)| occurrence)
             .collect())
+    }
+
+    /// The occurrence that is going on or comes next. If all are over, it is the
+    /// last one. `None` if there is no such event, or if every occurrence was
+    /// cancelled or replaced.
+    pub fn next_occurrence(
+        &self,
+        id: EventId,
+        now: Timestamp,
+        tz: &TimeZone,
+    ) -> Result<Option<Occurrence>> {
+        let Some(event) = self.event(id)? else {
+            return Ok(None);
+        };
+        let Some(repeat) = &event.repeat else {
+            let time = event.time.clone();
+            return Ok(Some(Occurrence { event, time }));
+        };
+        let zone = match &event.time {
+            EventTime::Timed { start, .. } => start.time_zone(),
+            EventTime::AllDay { .. } => tz,
+        };
+        let replaced = self.replaced_starts()?.remove(&id).unwrap_or_default();
+        // As in `occurrences`, first compare on the wall clock.
+        let length = event.time.rough_length();
+        let surely_over = zone
+            .to_datetime(now)
+            .saturating_sub(length + SignedDuration::from_hours(24));
+        let mut last = None;
+        for start in repeat.starts(event.time.local_start(), zone)? {
+            if replaced.contains(&start) {
+                continue;
+            }
+            last = Some(start);
+            if start >= surely_over && event.time.moved_to(start)?.interval(tz)?.end > now {
+                break;
+            }
+        }
+        let time = last.map(|start| event.time.moved_to(start)).transpose()?;
+        Ok(time.map(|time| Occurrence { event, time }))
     }
 
     fn replaced_starts(&self) -> Result<HashMap<EventId, HashSet<DateTime>>> {

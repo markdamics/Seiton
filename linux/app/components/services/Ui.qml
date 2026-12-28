@@ -10,6 +10,8 @@ Singleton {
 
     property bool open: false
     property bool quickAdd: false
+    /// The day that quick add starts with, or empty for today.
+    property string quickAddDay: ""
 
     /// "agenda", "calendar", "tasks", "search" or "settings"
     property string view: "agenda"
@@ -19,6 +21,8 @@ Singleton {
     /// How many days the calendar has room for.
     property int calendarDays: 7
     property string searchText: ""
+    /// Whether the tasks view shows what is done instead of what is open.
+    property bool showDone: false
 
     /// What the view shows, as lists of entries from left to right. Set by the
     /// view, and used to move the selection.
@@ -35,6 +39,8 @@ Singleton {
     property var messageDone: null
 
     signal focusSearch
+    /// Opens the month to choose a day from.
+    signal chooseDay
 
     function find(key) {
         for (const column of columns) {
@@ -53,14 +59,24 @@ Singleton {
         editing = null;
     }
 
+    /// Opens quick add for the day on screen.
+    function create() {
+        const dated = view === "agenda" || view === "calendar";
+        // Nothing new is planned for the past.
+        quickAddDay = dated && Items.daysBetween(Planner.today, day) > 0 ? day : "";
+        quickAdd = true;
+    }
+
     function showDay(day) {
         chosenDay = day === Planner.today ? "" : day;
     }
 
-    /// By days in the agenda, and by weeks in the calendar.
+    /// By days in the agenda, and by weeks or months in the calendar.
     function step(count) {
         if (view === "agenda")
             showDay(Items.addDays(day, count));
+        else if (view === "calendar" && Prefs.month)
+            showDay(Items.addMonths(day, count));
         else if (view === "calendar")
             showDay(Items.addDays(day, calendarDays * count));
     }

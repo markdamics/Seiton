@@ -8,8 +8,9 @@ Item {
     id: root
 
     readonly property bool wide: width >= Theme.px(700)
-    readonly property int days: wide ? 7 : 3
-    readonly property string first: wide ? Items.startOfWeek(Ui.day, Planner.settings.week_start) : Ui.day
+    readonly property var monthDays: Items.monthDays(Ui.day, Planner.settings.week_start)
+    readonly property int days: Prefs.month ? monthDays.length : wide ? 7 : 3
+    readonly property string first: Prefs.month ? monthDays[0] : wide ? Items.startOfWeek(Ui.day, Planner.settings.week_start) : Ui.day
     readonly property var columns: Array.from({ length: days }, (_, i) => Items.onDay(agenda.entries, Items.addDays(first, i)))
     readonly property bool showSide: Prefs.split && Ui.entry !== null && width >= Theme.px(1000)
 
@@ -29,11 +30,29 @@ Item {
         days: root.days
     }
 
-    WeekGrid {
+    Loader {
         width: parent.width - (root.showSide ? side.width + Theme.gap : 0)
         height: parent.height
-        first: root.first
-        columns: root.columns
+        sourceComponent: Prefs.month ? month : week
+    }
+
+    Component {
+        id: week
+
+        WeekGrid {
+            first: root.first
+            columns: root.columns
+        }
+    }
+
+    Component {
+        id: month
+
+        MonthGrid {
+            month: Ui.day
+            first: root.first
+            columns: root.columns
+        }
     }
 
     Scroll {

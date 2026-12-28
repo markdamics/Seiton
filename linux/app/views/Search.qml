@@ -10,10 +10,12 @@ TwoPane {
     readonly property string query: Ui.searchText.trim()
     property string kind: "all"
     property var tasks: []
+    /// Of each event that was found, the occurrence that comes next. What is
+    /// done to a result is done to that one.
     property var events: []
     readonly property var groups: [
         { name: "Tasks", kind: "tasks", entries: tasks.map(Planner.entryOf) },
-        { name: "Events", kind: "events", entries: events.map(eventEntry) }
+        { name: "Events", kind: "events", entries: events.map(occurrence => Items.eventEntry(occurrence, Planner.calendars.find(c => c.id === occurrence.event.calendar_id))) }
     ].filter(group => group.entries.length && (kind === "all" || kind === group.kind))
     readonly property int count: groups.reduce((sum, group) => sum + group.entries.length, 0)
 
@@ -44,16 +46,13 @@ TwoPane {
         onTriggered: root.load()
     }
 
-    function eventEntry(event) {
-        return Items.eventEntry({ event, time: event.time }, Planner.calendars.find(c => c.id === event.calendar_id));
-    }
-
     function load() {
-        find("task", items => tasks = items);
-        find("event", items => events = items);
+        find("task", "task", items => tasks = items);
+        find("event", "next_occurrence", items => events = items);
     }
 
-    function find(kind, done) {
+    /// `method` gets what to show for the id of a result.
+    function find(kind, method, done) {
         const asked = query;
         if (!asked) {
             done([]);
@@ -71,7 +70,7 @@ TwoPane {
             };
             if (!missing)
                 finish();
-            hits.forEach((hit, i) => Seitond.call(kind, { id: hit.item.id }, item => {
+            hits.forEach((hit, i) => Seitond.call(method, { id: hit.item.id }, item => {
                 items[i] = item;
                 if (--missing === 0)
                     finish();

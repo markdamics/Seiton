@@ -53,7 +53,17 @@ ShellRoot {
             root.show(["agenda", "calendar", "tasks", "settings"].includes(view) ? view : "agenda");
         }
 
+        /// Opens the agenda of a day with one of its entries selected. `key`
+        /// is the one that items.js gives it.
+        function select(day: string, key: string): void {
+            Ui.showDay(day);
+            Ui.selected = key;
+            root.show("agenda");
+        }
+
         function quickAdd(): void {
+            // From anywhere, so not about the day in the window.
+            Ui.quickAddDay = "";
             Ui.quickAdd = !Ui.quickAdd;
         }
     }

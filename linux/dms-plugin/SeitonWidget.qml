@@ -203,13 +203,23 @@ PluginComponent {
                     Repeater {
                         model: root.upcoming
 
-                        Item {
+                        Rectangle {
                             id: row
 
                             required property var modelData
 
                             width: parent.width
                             height: 42
+                            color: rowMouse.containsMouse ? Theme.chipSurface : "transparent"
+
+                            MouseArea {
+                                id: rowMouse
+
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: popout.open("select", Items.dayOf(row.modelData.start), row.modelData.key)
+                            }
 
                             StyledText {
                                 id: when

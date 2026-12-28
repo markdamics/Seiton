@@ -22,6 +22,13 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
 
+  qml:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qt6-declarative-dev-tools qml6-module-qttest qml6-module-qtquick qml6-module-qtquick-window qml6-module-qtqml-workerscript
+      - run: /usr/lib/qt6/bin/qmltestrunner -input linux/tests -platform offscreen
+
   # Only shows that the core still compiles for iPhone; nothing is run there.
   iphone:
     runs-on: macos-latest

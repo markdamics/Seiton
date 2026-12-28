@@ -44,7 +44,7 @@ Rectangle {
     }
 
     readonly property bool valid: {
-        if (!title.text.trim() || isTask && !due.valid)
+        if (!title.text.trim() || isTask && !due.valid || repeat.used && !repeat.valid)
             return false;
         if (isTask && !allDay && !day.text && !time.text)
             return true;
@@ -399,10 +399,24 @@ Rectangle {
 
                 Select {
                     options: Items.REPEATS.map(r => ({ text: r.name, value: r.rule }))
-                    value: root.rule
-                    otherText: Items.repeatName(root.rule)
-                    onChosen: value => root.rule = value
+                    value: Items.endlessRule(root.rule)
+                    otherText: Items.repeatName(value)
+                    onChosen: value => root.rule = Items.changeRule(root.rule, value)
                 }
+            }
+
+            RepeatFields {
+                id: repeat
+
+                // Only if there is something to repeat.
+                readonly property bool used: root.rule !== "" && root.scope === "all" && !root.before?.replaces
+
+                visible: used
+                width: parent.width
+                bottomPadding: Theme.px(12)
+                rule: root.rule
+                day: day.text || due.text
+                onChosen: rule => root.rule = rule
             }
 
             FormRow {

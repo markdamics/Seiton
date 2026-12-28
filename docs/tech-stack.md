@@ -106,7 +106,7 @@ Still to solve: each new device makes its own default list and calendar, so pair
 ### Losing a device
 
 - **One device lost:** remove it on another one, then pair the replacement, which copies everything back. Removing stops future syncing but can't erase the lost device, so both need disk encryption and a screen lock.
-- **Something deleted by mistake:** syncing copies the deletion too, so it isn't a backup. `seitond` keeps daily local snapshots of the database, for 30 days. A restored or copied database must get a new device id, or changes could be missed.
+- **Something deleted by mistake:** syncing copies the deletion too, so it isn't a backup. `seitond` makes a local copy of the database on each day that it runs, and keeps the latest 30. A copy has no device id, so it gets a new one when it is restored; otherwise changes could be missed. Restoring one is described in the [README](../README.md#restoring-a-backup).
 - **All devices lost:** only a backup elsewhere helps. Seiton can export a passphrase-encrypted file, to keep for example on a USB drive.
 
 Changes that haven't been synced yet are lost with the device, so the app shows when it last synced.
@@ -135,7 +135,7 @@ Hyprland is the only supported desktop.
 | Quick add | Layer-shell overlay |
 | Shortcuts | Bound in the Hyprland config |
 | Theme | Shell colors, Hyprland gaps and corners, with built-in dark and light palettes as the fallback |
-| Reminders | Desktop notifications. The notification service applies do not disturb. |
+| Reminders | Desktop notifications, with buttons to mark a task done or to snooze for 10 minutes. The notification service applies do not disturb. |
 | Passwords | Secret Service |
 | Text recognition | Tesseract, to be tested on real photos |
 

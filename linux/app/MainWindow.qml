@@ -67,7 +67,7 @@ FloatingWindow {
                 Ui.go("search");
                 Qt.callLater(Ui.focusSearch);
             },
-            "c": () => Ui.quickAdd = true,
+            "c": () => Ui.create(),
             "h": () => Ui.move(-1, 0),
             "l": () => Ui.move(1, 0),
             "k": () => Ui.move(0, -1),
@@ -76,7 +76,22 @@ FloatingWindow {
             "]": () => Ui.step(1),
             "t": () => Ui.showDay(Planner.today),
             "x": () => Planner.toggleDone(Ui.entry),
-            "p": () => Planner.plan(Ui.entry),
+            "p": () => Planner.plan([Ui.entry]),
+            "m": () => Planner.moveToToday([Ui.entry]),
+            "u": () => Planner.dropDate([Ui.entry]),
+            "v": () => {
+                if (Ui.view === "calendar")
+                    Prefs.month = !Prefs.month;
+            },
+            "g": () => {
+                if (Ui.view !== "calendar")
+                    Ui.go("agenda");
+                Qt.callLater(Ui.chooseDay);
+            },
+            "d": () => {
+                if (Ui.view === "tasks")
+                    Ui.showDone = !Ui.showDone;
+            },
             "s": () => Prefs.split = !Prefs.split
         };
         const action = actions[key];

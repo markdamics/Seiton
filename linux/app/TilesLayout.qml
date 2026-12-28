@@ -12,8 +12,8 @@ Item {
         const move = [["h j k l", "move"]], act = [["x", "done"], ["p", "plan"], ["Enter", "edit"]];
         return ({
                 agenda: move.concat(act, [["[ ]", "day"], ["t", "today"]]),
-                calendar: move.concat([["[ ]", "week"], ["t", "today"], ["Enter", "edit"]]),
-                tasks: [["j k", "move"]].concat(act),
+                calendar: move.concat([["[ ]", Prefs.month ? "month" : "week"], ["v", Prefs.month ? "week view" : "month view"], ["g", "go to"], ["Enter", "edit"]]),
+                tasks: [["j k", "move"]].concat(act, [["d", "open or done"]]),
                 search: [["Up Down", "move"], ["Enter", "edit"], ["Esc", "back"]],
                 settings: [["Esc", "back"]]
             })[Ui.view].concat([["c", "create"], ["Ctrl+L", "sidebar layout"]]);
@@ -86,7 +86,7 @@ Item {
                 text: root.narrow ? "" : "Create new"
                 Accessible.name: "Create new"
                 primary: true
-                onClicked: Ui.quickAdd = true
+                onClicked: Ui.create()
             }
 
             Btn {

@@ -250,3 +250,27 @@ fn makes_an_event() {
     let result = parse("Lunch").into_event(calendar, &tz(), &settings);
     assert!(matches!(result, Err(Error::EventNeedsDate)));
 }
+
+#[test]
+fn the_day_on_screen_is_meant_unless_another_is_typed() {
+    let now = at("2026-12-28T10:55");
+    let parse = |text: &str| {
+        let day = Some(jiff::civil::date(2026, 12, 31));
+        QuickAdd::parse_on(text, day, &now, WeekStart::Monday).date
+    };
+    let date = |month, day| {
+        Some(jiff::civil::date(
+            if month == 1 { 2027 } else { 2026 },
+            month,
+            day,
+        ))
+    };
+    // Also for a time that has passed today.
+    assert_eq!(parse("Gym 9:00"), date(12, 31));
+    assert_eq!(parse("Gym 14:00"), date(12, 31));
+    assert_eq!(parse("Gym tomorrow 14:00"), date(12, 29));
+    assert_eq!(parse("Gym in 20 min"), date(12, 28));
+    assert_eq!(parse("Class every monday"), date(1, 4));
+    // Looking at a day isn't a deadline.
+    assert_eq!(parse("Gym"), None);
+}

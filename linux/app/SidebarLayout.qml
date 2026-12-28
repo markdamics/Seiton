@@ -11,7 +11,7 @@ Item {
     readonly property bool narrow: width < Theme.px(980)
     readonly property var places: [
         { view: "agenda", name: "Agenda", note: Planner.leftToday + " left today" },
-        { view: "calendar", name: "Calendar", note: Items.weekRange(Items.startOfWeek(Ui.day, Planner.settings.week_start)) },
+        { view: "calendar", name: "Calendar", note: Prefs.month ? Items.monthName(Ui.day) + " " + Ui.day.slice(0, 4) : Items.weekRange(Items.startOfWeek(Ui.day, Planner.settings.week_start)) },
         { view: "tasks", name: "Tasks", note: Planner.openTasks.length + " open" }
     ]
 
@@ -200,7 +200,7 @@ Item {
             Btn {
                 icon: "plus"
                 text: "Create new"
-                onClicked: Ui.quickAdd = true
+                onClicked: Ui.create()
             }
         }
     }

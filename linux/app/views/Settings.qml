@@ -266,7 +266,7 @@ Item {
                                 flat: !row.sure
                                 onClicked: {
                                     if (row.sure)
-                                        Seitond.call("delete_" + group.modelData, { id: row.modelData.id });
+                                        Planner.removeParent(group.modelData, row.modelData);
                                     groups.deleting = row.sure ? "" : row.modelData.id;
                                 }
                             }
@@ -388,8 +388,13 @@ Item {
                     ["Move the selection", "h j k l"],
                     ["Previous and next days", "[ ]"],
                     ["Back to today", "t"],
+                    ["Go to a day", "g"],
+                    ["Calendar by week or month", "v"],
                     ["Mark done", "x"],
                     ["Plan at the first free time", "p"],
+                    ["Move to today", "m"],
+                    ["Drop the date", "u"],
+                    ["Open or done tasks", "d"],
                     ["Edit", "Enter"],
                     ["Delete", "Delete"],
                     ["Show or hide the side pane", "s"],

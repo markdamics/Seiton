@@ -27,6 +27,11 @@ PanelWindow {
     property var parsed: null
     property var slots: []
     property string error: ""
+    /// The new item's own id. Trying again after an error then can't add it
+    /// twice, even if it was saved the first time.
+    property string itemId: Items.newId()
+    /// Waiting for seitond to add it.
+    property bool adding: false
 
     // Chosen below the text. These win over what is in it, and undefined
     // means that nothing was chosen.
@@ -38,15 +43,21 @@ PanelWindow {
     property var chosenReminder
     property var chosenRule
 
+    readonly property string rule: chosenRule ?? parsed?.repeat?.rule ?? ""
     readonly property var parents: isTask ? Planner.lists : Planner.calendars
     readonly property var parentId: chosenParent ?? Planner.usualParent(isTask ? "task" : "event")
     /// The day in the text or the one chosen, if any.
     readonly property var givenDay: chosenDay ?? parsed?.date ?? parsed?.due
-    readonly property string day: givenDay ?? Planner.today
+    /// The day the user was looking at.
+    readonly property string viewedDay: Ui.quickAddDay || Planner.today
+    readonly property string day: givenDay ?? viewedDay
+    /// How seitond is told about that day. Without one, a time that has passed
+    /// today is for tomorrow.
+    readonly property var parseDay: Ui.quickAddDay || null
     readonly property int minutes: chosenMinutes ?? parsed?.minutes ?? (isTask ? Planner.settings.task_minutes : Planner.settings.event_minutes)
     readonly property var start: chosenAllDay ? null : slot ? Items.parse(slot) : parsed?.time ? Items.at(day, parsed.time.slice(0, 5)) : null
     readonly property bool allDay: chosenAllDay || !isTask && !start && !!givenDay
-    readonly property bool ready: input.text.trim() !== "" && (isTask || start !== null || allDay) && dayField.valid && (chosenAllDay || startField.valid && endField.valid)
+    readonly property bool ready: input.text.trim() !== "" && (isTask || start !== null || allDay) && (!rule || repeat.valid) && dayField.valid && (chosenAllDay || startField.valid && endField.valid)
     readonly property string summary: {
         if (!input.text.trim())
             return isTask ? "Try: Call the bank tomorrow 14:00 for 20 min" : "Try: Dinner with Anna Friday 19:00";
@@ -134,7 +145,7 @@ PanelWindow {
             parsed = null;
             return;
         }
-        Seitond.call("parse_quick_add", { text }, result => {
+        Seitond.call("parse_quick_add", { text, day: parseDay }, result => {
             if (!root || text !== input.text)
                 return;
             // A time in the text that is newer than the choice.
@@ -150,6 +161,7 @@ PanelWindow {
 
     function switchType() {
         isTask = !isTask;
+        itemId = Items.newId();
         chosenParent = undefined;
         chosenReminder = undefined;
     }
@@ -159,18 +171,29 @@ PanelWindow {
     }
 
     function add() {
-        if (!ready)
+        if (!ready || adding)
             return;
         // seitond fills in what isn't chosen here. It can't read a chosen day
         // for an event, so that is added to the text.
         let text = input.text;
         if (!isTask && !parsed?.date && !parsed?.due)
             text += " " + day;
-        const params = { text };
+        const params = { text, day: parseDay };
         params[isTask ? "list_id" : "calendar_id"] = parentId;
-        const type = isTask ? "task" : "event", failed = message => error = message;
-        Seitond.call("quick_add_" + type, params, before => {
+        const type = isTask ? "task" : "event", failed = message => {
+            if (!root)
+                return;
+            adding = false;
+            error = message;
+        };
+        adding = true;
+        // Saved only once it is complete.
+        Seitond.call("draft_" + type, params, before => {
+            // Closed in the meantime.
+            if (!root)
+                return;
             const after = Items.copy(before);
+            after.id = itemId;
             after.title = parsed?.title ?? before.title;
             if (isTask) {
                 if (allDay) {
@@ -200,10 +223,12 @@ PanelWindow {
                 after.reminders = chosenReminder === null ? [] : [{ minutes_before: chosenReminder }];
             if (chosenRule !== undefined)
                 after.repeat = Items.withRule(before.repeat, chosenRule);
-            Seitond.call("update_" + type, { before, after }, () => {
+            Seitond.call("save_" + type, after, () => {
+                Ui.say("Added " + after.title);
+                if (!root)
+                    return;
                 if (chosenParent)
                     Prefs[isTask ? "list" : "calendar"] = chosenParent;
-                Ui.say("Added " + after.title);
                 close();
             }, failed);
         }, failed);
@@ -407,10 +432,20 @@ PanelWindow {
 
                     Select {
                         options: Items.REPEATS.map(r => ({ text: r.rule ? r.name : "Doesn't repeat", value: r.rule }))
-                        value: root.chosenRule ?? root.parsed?.repeat?.rule ?? ""
+                        value: Items.endlessRule(root.rule)
                         otherText: Items.repeatName(value)
-                        onChosen: value => root.chosenRule = value
+                        onChosen: value => root.chosenRule = Items.changeRule(root.rule, value)
                     }
+                }
+
+                RepeatFields {
+                    id: repeat
+
+                    visible: root.rule !== ""
+                    width: parent.width
+                    rule: root.rule
+                    day: root.start || root.allDay || root.givenDay ? root.day : ""
+                    onChosen: rule => root.chosenRule = rule
                 }
 
                 Item {

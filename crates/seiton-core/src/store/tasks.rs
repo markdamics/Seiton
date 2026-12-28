@@ -96,10 +96,34 @@ impl Store {
                 task.repeat = None;
             }
             save_task(changes, &task)?;
-            if let Some(next) = &next {
-                save_task(changes, next)?;
+            let Some(next) = next else {
+                return Ok(None);
+            };
+            save_task(changes, &next)?;
+            // As stored, so that `undo_complete` can tell whether it changed.
+            load_task(changes.conn, next.id)
+        })
+    }
+
+    /// Takes back [`complete_task`](Self::complete_task) for a repeating task.
+    /// `before` is the task before that, and `next` is what it returned.
+    ///
+    /// The next task is deleted, and this one repeats again. If the next one
+    /// was changed or done since, it stays and carries the rule on; then this
+    /// only reopens the task. Returns whether the next one is gone.
+    pub fn undo_complete(&mut self, before: &Task, next: &Task) -> Result<bool> {
+        self.write(|changes| {
+            let mut task = load_task(changes.conn, before.id)?.ok_or(Error::Deleted)?;
+            let untouched = load_task(changes.conn, next.id)?.as_ref() == Some(next);
+            // Not if it was reopened and edited to repeat in another way.
+            let undone = untouched && task.is_done() && task.repeat.is_none();
+            if undone {
+                delete_task(changes, next.id)?;
+                task.repeat.clone_from(&before.repeat);
             }
-            Ok(next)
+            task.completed_at = None;
+            save_task(changes, &task)?;
+            Ok(undone)
         })
     }
 

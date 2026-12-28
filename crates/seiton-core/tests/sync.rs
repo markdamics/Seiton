@@ -539,7 +539,7 @@ fn act(store: &mut Store, dice: &mut Dice, name: String) {
         (1, ..) => store
             .save_calendar(&Calendar::new(name, "#000000"))
             .unwrap(),
-        (2, Some(list), ..) if dice.roll(3) == 0 => store.delete_list(list.id).unwrap(),
+        (2, Some(list), ..) if dice.roll(3) == 0 => drop(store.delete_list(list.id).unwrap()),
         (3, _, Some(calendar), ..) if dice.roll(3) == 0 => {
             store.delete_calendar(calendar.id).unwrap();
         }

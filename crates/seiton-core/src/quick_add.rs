@@ -31,6 +31,17 @@ pub struct QuickAdd {
 impl QuickAdd {
     /// `now` also says which time zone the user is in.
     pub fn parse(text: &str, now: &ZonedDateTime, week_start: WeekStart) -> Self {
+        Self::parse_on(text, None, now, week_start)
+    }
+
+    /// Like [`parse`](Self::parse), for a user who is looking at `day`: that is
+    /// the day meant by a time or a repeat without a date of its own.
+    pub fn parse_on(
+        text: &str,
+        day: Option<Date>,
+        now: &ZonedDateTime,
+        week_start: WeekStart,
+    ) -> Self {
         let words: Vec<&str> = text.split_whitespace().collect();
         let mut parser = Parser {
             words: words.iter().map(|word| clean(word)).collect(),
@@ -52,7 +63,7 @@ impl QuickAdd {
         let title = title.join(" ");
         let title = title.trim_matches([' ', ',', ';', '-']);
         let found = parser.found;
-        let date = found.first_date(now.datetime());
+        let date = found.first_date(day, now.datetime());
         Self {
             // "Tomorrow 14:00" has no other words, so show what was typed.
             title: if title.is_empty() { text.trim() } else { title }.to_owned(),
@@ -152,14 +163,16 @@ impl Repeat {
 
 impl Found {
     /// The date meant, filling in what was left out: "14:00" is the next 14:00,
-    /// and "every Monday" starts on the next Monday.
-    fn first_date(&self, now: DateTime) -> Option<Date> {
+    /// and "every Monday" starts on the next Monday. With a `day`, they are on
+    /// or after that one.
+    fn first_date(&self, day: Option<Date>, now: DateTime) -> Option<Date> {
         if self.date.is_none() && self.time.is_none() && self.repeat.is_none() {
             return None;
         }
-        let mut date = self.date.unwrap_or_else(|| now.date());
-        // Leave a date that was typed alone, even when it is in the past.
-        if self.date.is_none() && self.time.is_some_and(|time| time <= now.time()) {
+        let given = self.date.or(day);
+        let mut date = given.unwrap_or_else(|| now.date());
+        // Leave a date that was given alone, even when it is in the past.
+        if given.is_none() && self.time.is_some_and(|time| time <= now.time()) {
             date = date.tomorrow().ok()?;
         }
         if let Some(repeat) = &self.repeat

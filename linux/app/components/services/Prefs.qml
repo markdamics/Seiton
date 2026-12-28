@@ -23,6 +23,8 @@ Singleton {
     property alias showFreeTime: stored.showFreeTime
     /// Whether to show the pane beside the main one.
     property alias split: stored.split
+    /// Whether the calendar shows a month instead of a week.
+    property alias month: stored.month
     /// Where the last new event and task went. Used while they exist.
     property alias calendar: stored.calendar
     property alias list: stored.list
@@ -55,6 +57,7 @@ Singleton {
             property bool showTasks: true
             property bool showFreeTime: true
             property bool split: true
+            property bool month: false
             property string calendar: ""
             property string list: ""
         }
