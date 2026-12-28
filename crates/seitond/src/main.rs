@@ -17,6 +17,7 @@ use std::{
     thread,
 };
 
+use jiff::Timestamp;
 use seiton_core::Store;
 use signal_hook::{
     consts::{SIGINT, SIGTERM},
@@ -47,7 +48,10 @@ fn run() -> Result<(), Box<dyn Error>> {
         return Err("already running".into());
     }
 
-    let store = Store::open(folder("XDG_DATA_HOME", ".local/share")?.join("seiton.db"))?;
+    let store = Store::open(
+        folder("XDG_DATA_HOME", ".local/share")?.join("seiton.db"),
+        Timestamp::now,
+    )?;
     let reminded = folder("XDG_STATE_HOME", ".local/state")?.join("reminded-until");
     let server = Arc::new(Server::new(store)?);
 

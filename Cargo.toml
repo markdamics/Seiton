@@ -30,5 +30,5 @@ serde_json = "1"
 signal-hook = "0.4"
 tempfile = "3"
 thiserror = "2"
-uuid = { version = "1", features = ["v7", "serde"] }
+uuid = { version = "1", features = ["v5", "v7", "serde"] }
 zbus = "6"

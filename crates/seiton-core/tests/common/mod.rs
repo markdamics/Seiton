@@ -36,7 +36,7 @@ pub struct World {
 
 impl World {
     pub fn new() -> Self {
-        let mut store = Store::open_in_memory().unwrap();
+        let mut store = Store::open_in_memory(|| ts("2026-12-27T12:00")).unwrap();
         let list = TaskList::new("Home");
         let calendar = Calendar::new("Personal", "#8f4430");
         store.save_list(&list).unwrap();

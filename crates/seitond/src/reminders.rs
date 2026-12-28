@@ -212,7 +212,7 @@ mod tests {
     impl Setup {
         /// As if everything up to `time` was dealt with.
         fn new(time: &str) -> Self {
-            let mut store = Store::open_in_memory().unwrap();
+            let mut store = Store::open_in_memory(Timestamp::now).unwrap();
             let list = TaskList::new("Home");
             store.save_list(&list).unwrap();
             let folder = tempfile::tempdir().unwrap();

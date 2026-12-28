@@ -2,7 +2,9 @@ use jiff::{Timestamp, ToSpan, civil::Time, tz::TimeZone};
 use rusqlite::{Connection, Params, Row, params};
 
 use super::{
-    Store, search,
+    Store,
+    changes::{Changes, ItemKind, step_to_fields, task_to_fields},
+    search,
     sql::{repeat_from_row, repeat_to_columns, seconds, timestamp},
 };
 use crate::{Error, Interval, Result, Step, StepId, Task, TaskId, model::ItemId};
@@ -49,15 +51,11 @@ impl Store {
 
     /// Adds the task, or updates it if it is already stored.
     pub fn save_task(&mut self, task: &Task) -> Result<()> {
-        let tx = self.conn.transaction()?;
-        write_task(&tx, task)?;
-        tx.commit()?;
-        Ok(())
+        self.write(|changes| save_task(changes, task))
     }
 
     pub fn delete_task(&mut self, id: TaskId) -> Result<()> {
-        self.conn.execute("DELETE FROM tasks WHERE id = ?1", [id])?;
-        Ok(())
+        self.write(|changes| delete_task(changes, id))
     }
 
     /// Marks a task done. If it repeats, this also adds and returns the next
@@ -70,38 +68,82 @@ impl Store {
         now: Timestamp,
         tz: &TimeZone,
     ) -> Result<Option<Task>> {
-        let tx = self.conn.transaction()?;
-        let mut task = load_task(&tx, id)?.ok_or(Error::TaskNotFound(id))?;
-        if task.is_done() {
-            return Ok(None);
-        }
-        let next = next_task(&task, now, tz)?;
-        task.completed_at = Some(now);
-        // The next one carries the rule on. Keeping it here as well would add
-        // another copy if this task is reopened and done again.
-        if next.is_some() {
-            task.repeat = None;
-        }
-        write_task(&tx, &task)?;
-        if let Some(next) = &next {
-            write_task(&tx, next)?;
-        }
-        tx.commit()?;
-        Ok(next)
+        self.write(|changes| {
+            let mut task = load_task(changes.conn, id)?.ok_or(Error::TaskNotFound(id))?;
+            if task.is_done() {
+                return Ok(None);
+            }
+            // If it was done before and then made to repeat again, the usual
+            // id is taken.
+            let mut next_id = id.next();
+            if load_task(changes.conn, next_id)?.is_some() {
+                next_id = TaskId::new();
+            }
+            let next = next_task(&task, next_id, now, tz)?;
+            task.completed_at = Some(now);
+            // The next one carries the rule on. Keeping it here as well would
+            // add another copy if this task is reopened and done again.
+            if next.is_some() {
+                task.repeat = None;
+            }
+            save_task(changes, &task)?;
+            if let Some(next) = &next {
+                save_task(changes, next)?;
+            }
+            Ok(next)
+        })
     }
 
     pub fn reopen_task(&mut self, id: TaskId) -> Result<()> {
-        let changed = self
-            .conn
-            .execute("UPDATE tasks SET completed_at = NULL WHERE id = ?1", [id])?;
-        if changed == 0 {
-            return Err(Error::TaskNotFound(id));
-        }
-        Ok(())
+        self.write(|changes| {
+            let mut task = load_task(changes.conn, id)?.ok_or(Error::TaskNotFound(id))?;
+            task.completed_at = None;
+            save_task(changes, &task)
+        })
     }
 }
 
-fn next_task(task: &Task, now: Timestamp, tz: &TimeZone) -> Result<Option<Task>> {
+pub(super) fn save_task(changes: &Changes, task: &Task) -> Result<()> {
+    let conn = changes.conn;
+    write_task(conn, task)?;
+    for id in step_ids(conn, task.id)? {
+        if !task.steps.iter().any(|step| step.id == id) {
+            changes.forget(ItemKind::Step, id.0)?;
+        }
+    }
+    conn.execute("DELETE FROM steps WHERE task_id = ?1", [task.id])?;
+    for (position, step) in task.steps.iter().enumerate() {
+        write_step(conn, task.id, position, step)?;
+        let fields = step_to_fields(task.id, position, step)?;
+        changes.record(ItemKind::Step, step.id.0, &fields)?;
+    }
+    index_task(conn, task.id)?;
+    // Times are stored in whole seconds. Reading them back keeps the rest from
+    // looking like a change the next time.
+    if let Some(stored) = load_task(conn, task.id)? {
+        changes.record(ItemKind::Task, task.id.0, &task_to_fields(&stored)?)?;
+    }
+    Ok(())
+}
+
+pub(super) fn delete_task(changes: &Changes, id: TaskId) -> Result<()> {
+    for step in step_ids(changes.conn, id)? {
+        changes.forget(ItemKind::Step, step.0)?;
+    }
+    changes.forget(ItemKind::Task, id.0)?;
+    changes
+        .conn
+        .execute("DELETE FROM tasks WHERE id = ?1", [id])?;
+    Ok(())
+}
+
+fn step_ids(conn: &Connection, task: TaskId) -> Result<Vec<StepId>> {
+    let mut query = conn.prepare_cached("SELECT id FROM steps WHERE task_id = ?1")?;
+    let ids = query.query_map([task], |row| row.get(0))?;
+    Ok(ids.collect::<Result<_, _>>()?)
+}
+
+fn next_task(task: &Task, id: TaskId, now: Timestamp, tz: &TimeZone) -> Result<Option<Task>> {
     let Some(repeat) = &task.repeat else {
         return Ok(None);
     };
@@ -123,11 +165,11 @@ fn next_task(task: &Task, now: Timestamp, tz: &TimeZone) -> Result<Option<Task>>
     };
 
     let mut next = task.clone();
-    next.id = TaskId::new();
+    next.id = id;
     next.created_at = now;
     next.repeat = Some(repeat);
     for step in &mut next.steps {
-        step.id = StepId::new();
+        step.id = step.id.copied_to(id);
         step.done = false;
     }
     if task.planned_at.is_some() {
@@ -148,13 +190,18 @@ fn load_task(conn: &Connection, id: TaskId) -> Result<Option<Task>> {
     Ok(load_tasks(conn, "id = ?1", [id])?.pop())
 }
 
-fn load_tasks(conn: &Connection, filter: &str, params: impl Params) -> Result<Vec<Task>> {
+pub(super) fn load_tasks(
+    conn: &Connection,
+    filter: &str,
+    params: impl Params,
+) -> Result<Vec<Task>> {
     let mut query = conn.prepare_cached(&format!("SELECT * FROM tasks WHERE {filter}"))?;
     let mut tasks = query
         .query_and_then(params, task_from_row)?
         .collect::<Result<Vec<_>>>()?;
-    let mut steps = conn
-        .prepare_cached("SELECT id, title, done FROM steps WHERE task_id = ?1 ORDER BY position")?;
+    let mut steps = conn.prepare_cached(
+        "SELECT id, title, done FROM steps WHERE task_id = ?1 ORDER BY position, id",
+    )?;
     for task in &mut tasks {
         let rows = steps.query_map([task.id], |row| {
             Ok(Step {
@@ -190,7 +237,9 @@ fn task_from_row(row: &Row) -> Result<Task> {
     })
 }
 
-fn write_task(conn: &Connection, task: &Task) -> Result<()> {
+/// Only the row itself, without the steps. Use [`save_task`] for changes made
+/// on this device.
+pub(super) fn write_task(conn: &Connection, task: &Task) -> Result<()> {
     let (rule, except) = repeat_to_columns(task.repeat.as_ref())?;
     conn.execute(
         "INSERT INTO tasks
@@ -219,23 +268,44 @@ fn write_task(conn: &Connection, task: &Task) -> Result<()> {
             task.completed_at.map(seconds),
         ],
     )?;
-    conn.execute("DELETE FROM steps WHERE task_id = ?1", [task.id])?;
-    let mut insert = conn.prepare_cached(
-        "INSERT INTO steps (id, task_id, position, title, done) VALUES (?1, ?2, ?3, ?4, ?5)",
-    )?;
-    for (position, step) in task.steps.iter().enumerate() {
-        insert.execute(params![
+    Ok(())
+}
+
+pub(super) fn write_step(
+    conn: &Connection,
+    task: TaskId,
+    position: usize,
+    step: &Step,
+) -> Result<()> {
+    let written = conn
+        .prepare_cached(
+            "INSERT INTO steps (id, task_id, position, title, done) VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT (id) DO UPDATE SET
+            position = excluded.position, title = excluded.title, done = excluded.done
+         WHERE task_id = excluded.task_id",
+        )?
+        .execute(params![
             step.id,
-            task.id,
+            task,
             position as i64,
             step.title,
             step.done
         ])?;
+    if written == 0 {
+        return Err(Error::Invalid("a step can't be in two tasks"));
     }
-    let mut body = task.notes.clone();
+    Ok(())
+}
+
+/// Makes the task findable as it is stored now.
+pub(super) fn index_task(conn: &Connection, id: TaskId) -> Result<()> {
+    let Some(task) = load_task(conn, id)? else {
+        return Ok(());
+    };
+    let mut body = task.notes;
     for step in &task.steps {
         body.push('\n');
         body.push_str(&step.title);
     }
-    search::index(conn, ItemId::Task(task.id), &task.title, &body)
+    search::index(conn, ItemId::Task(id), &task.title, &body)
 }

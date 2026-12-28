@@ -18,6 +18,10 @@ pub enum Error {
     TaskNotFound(TaskId),
     #[error("an event needs a date")]
     EventNeedsDate,
+    #[error("the other device runs a version of Seiton that this one can't sync with")]
+    OtherSyncFormat,
+    #[error("the other device sent changes without the ones before them")]
+    MissingChanges,
     #[error("{0}")]
     Invalid(&'static str),
 }

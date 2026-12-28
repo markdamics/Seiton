@@ -4,7 +4,9 @@ use jiff::{SignedDuration, ToSpan, civil::DateTime, tz::TimeZone};
 use rusqlite::{Connection, Params, Row, params};
 
 use super::{
-    Store, search,
+    Store,
+    changes::{Changes, ItemKind, event_to_fields},
+    search,
     sql::{repeat_from_row, repeat_to_columns, seconds, zone_from_text, zone_to_text},
 };
 use crate::{
@@ -23,19 +25,16 @@ impl Store {
     /// Adds the event, or updates it if it is already stored.
     ///
     /// To change one occurrence of a repeating event, save a new event with
-    /// `replaces` set.
-    pub fn save_event(&mut self, event: &Event) -> Result<()> {
-        let tx = self.conn.transaction()?;
-        write_event(&tx, event)?;
-        tx.commit()?;
-        Ok(())
+    /// `replaces` set. Its id is ignored, because it depends on the occurrence.
+    ///
+    /// Returns the id under which the event is stored.
+    pub fn save_event(&mut self, event: &Event) -> Result<EventId> {
+        self.write(|changes| save_event(changes, event))
     }
 
     /// Deletes the event. For a repeating one, that is every occurrence.
     pub fn delete_event(&mut self, id: EventId) -> Result<()> {
-        self.conn
-            .execute("DELETE FROM events WHERE id = ?1", [id])?;
-        Ok(())
+        self.write(|changes| delete_event(changes, id))
     }
 
     /// Deletes one occurrence and keeps the rest of a repeating event.
@@ -43,20 +42,22 @@ impl Store {
         let original_start = occurrence.original_start();
         let event = &occurrence.event;
         let series = event.replaces.as_ref().map_or(event.id, |r| r.series);
-        let tx = self.conn.transaction()?;
-        tx.execute(
-            "DELETE FROM events WHERE id = ?1 AND repeat_rule IS NULL",
-            [event.id],
-        )?;
-        if let Some(mut stored) = load_events(&tx, "id = ?1", [series])?.pop()
-            && let Some(repeat) = &mut stored.repeat
-            && !repeat.except.contains(&original_start)
-        {
-            repeat.except.push(original_start);
-            write_event(&tx, &stored)?;
-        }
-        tx.commit()?;
-        Ok(())
+        self.write(|changes| {
+            let conn = changes.conn;
+            if let Some(stored) = load_events(conn, "id = ?1", [event.id])?.pop()
+                && stored.repeat.is_none()
+            {
+                delete_event(changes, event.id)?;
+            }
+            if let Some(mut stored) = load_events(conn, "id = ?1", [series])?.pop()
+                && let Some(repeat) = &mut stored.repeat
+                && !repeat.except.contains(&original_start)
+            {
+                repeat.except.push(original_start);
+                save_event(changes, &stored)?;
+            }
+            Ok(())
+        })
     }
 
     /// Everything that happens in some part of `range`, in order. `tz` is
@@ -137,23 +138,41 @@ impl Store {
     }
 }
 
-fn load_events(conn: &Connection, filter: &str, params: impl Params) -> Result<Vec<Event>> {
+pub(super) fn save_event(changes: &Changes, event: &Event) -> Result<EventId> {
+    let mut event = event.clone();
+    if let Some(replaces) = &event.replaces {
+        event.id = EventId::for_occurrence(replaces);
+    }
+    write_event(changes.conn, &event)?;
+    changes.record(ItemKind::Event, event.id.0, &event_to_fields(&event)?)?;
+    Ok(event.id)
+}
+
+pub(super) fn delete_event(changes: &Changes, id: EventId) -> Result<()> {
+    for replacing in load_events(changes.conn, "series_id = ?1", [id])? {
+        changes.forget(ItemKind::Event, replacing.id.0)?;
+    }
+    changes.forget(ItemKind::Event, id.0)?;
+    changes
+        .conn
+        .execute("DELETE FROM events WHERE id = ?1", [id])?;
+    Ok(())
+}
+
+pub(super) fn load_events(
+    conn: &Connection,
+    filter: &str,
+    params: impl Params,
+) -> Result<Vec<Event>> {
     let mut query = conn.prepare_cached(&format!("SELECT * FROM events WHERE {filter}"))?;
     query.query_and_then(params, event_from_row)?.collect()
 }
 
 fn event_from_row(row: &Row) -> Result<Event> {
     let start: DateTime = row.get::<_, String>("start_local")?.parse()?;
-    let time = match row.get::<_, Option<String>>("zone")? {
-        Some(zone) => EventTime::Timed {
-            start: start.to_zoned_datetime(zone_from_text(&zone)?)?,
-            minutes: row.get("length")?,
-        },
-        None => EventTime::AllDay {
-            start: start.date(),
-            days: row.get("length")?,
-        },
-    };
+    let zone: Option<String> = row.get("zone")?;
+    let zone = zone.as_deref().map(zone_from_text).transpose()?;
+    let time = event_time(start, zone, row.get("length")?)?;
     let original_start: Option<String> = row.get("original_start")?;
     let replaces = match (row.get("series_id")?, original_start) {
         (Some(series), Some(start)) => Some(Replaces {
@@ -175,7 +194,26 @@ fn event_from_row(row: &Row) -> Result<Event> {
     })
 }
 
-fn write_event(conn: &Connection, event: &Event) -> Result<()> {
+/// `length` is in minutes, or in days without a zone.
+pub(super) fn event_time(
+    start: DateTime,
+    zone: Option<TimeZone>,
+    length: u32,
+) -> Result<EventTime> {
+    Ok(match zone {
+        Some(zone) => EventTime::Timed {
+            start: start.to_zoned_datetime(zone)?,
+            minutes: length,
+        },
+        None => EventTime::AllDay {
+            start: start.date(),
+            days: length,
+        },
+    })
+}
+
+/// Only the row itself. Use [`save_event`] for changes made on this device.
+pub(super) fn write_event(conn: &Connection, event: &Event) -> Result<()> {
     if event.replaces.is_some() && event.repeat.is_some() {
         return Err(Error::Invalid("a replaced occurrence can't repeat itself"));
     }

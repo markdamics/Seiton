@@ -40,7 +40,42 @@ macro_rules! ids {
     )*};
 }
 
-ids!(CalendarId, ListId, TaskId, StepId, EventId, MailId);
+ids!(
+    CalendarId, ListId, TaskId, StepId, EventId, MailId, DeviceId
+);
+
+// Two devices can do the same thing before they are synced. Where that makes a
+// new item, its id must come out the same, or the user would get it twice.
+
+impl TaskId {
+    /// The task that follows this one when it repeats.
+    pub(crate) fn next(self) -> Self {
+        Self(Uuid::new_v5(&self.0, b"next"))
+    }
+}
+
+impl StepId {
+    /// The copy of this step in another task.
+    pub(crate) fn copied_to(self, task: TaskId) -> Self {
+        Self(Uuid::new_v5(&task.0, self.0.as_bytes()))
+    }
+}
+
+impl EventId {
+    /// The id of an event that stands in for one occurrence of another.
+    pub fn for_occurrence(replaces: &Replaces) -> Self {
+        let start = replaces.original_start.to_string();
+        Self(Uuid::new_v5(&replaces.series.0, start.as_bytes()))
+    }
+}
+
+impl MailId {
+    /// The id of the mail with this `Message-ID`.
+    pub fn for_message(message_id: &str) -> Self {
+        let url = format!("mid:{message_id}");
+        Self(Uuid::new_v5(&Uuid::NAMESPACE_URL, url.as_bytes()))
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Calendar {

@@ -1,7 +1,7 @@
 mod common;
 
 use common::{World, at, local, range, ts, tz};
-use jiff::{civil::date, tz::TimeZone};
+use jiff::{Timestamp, civil::date, tz::TimeZone};
 use seiton_core::{
     Event, EventTime, Interval, ItemId, Mail, MailId, Recurrence, Reminder, Replaces, Step, Store,
     store::SearchKind,
@@ -23,7 +23,7 @@ fn titles(world: &World, range: Interval) -> Vec<String> {
 
 fn mail() -> Mail {
     Mail {
-        id: MailId::new(),
+        id: MailId::for_message("<1@example.com>"),
         message_id: "<1@example.com>".into(),
         from_name: "Anna Kovács".into(),
         from_address: "anna@example.com".into(),
@@ -37,7 +37,7 @@ fn mail() -> Mail {
 fn keeps_everything_after_reopening() {
     let path = std::env::temp_dir().join(format!("seiton-test-{}.db", MailId::new()));
     let mut world = World::new();
-    world.store = Store::open(&path).unwrap();
+    world.store = Store::open(&path, Timestamp::now).unwrap();
     world.store.save_list(&world.list).unwrap();
     world.store.save_calendar(&world.calendar).unwrap();
     let mail = mail();
@@ -66,7 +66,7 @@ fn keeps_everything_after_reopening() {
     world.store.save_settings(&settings).unwrap();
 
     drop(world.store);
-    let store = Store::open(&path).unwrap();
+    let store = Store::open(&path, Timestamp::now).unwrap();
     assert_eq!(store.task(task.id).unwrap(), Some(task));
     assert_eq!(store.event(event.id).unwrap(), Some(event));
     assert_eq!(store.mail(mail.id).unwrap(), Some(mail));

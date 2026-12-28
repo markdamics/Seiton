@@ -105,6 +105,8 @@ pub enum Request {
     Event {
         id: EventId,
     },
+    /// The [`EventId`] under which it is stored. That is the one it came with,
+    /// unless the event replaces one occurrence of another.
     SaveEvent(Event),
     /// For a repeating event, this deletes every occurrence.
     DeleteEvent {

@@ -1,5 +1,7 @@
 //! Conversions between SQLite values and ours.
 
+use std::collections::BTreeSet;
+
 use jiff::{
     Timestamp,
     civil::DateTime,
@@ -11,7 +13,7 @@ use rusqlite::{
     types::{Assign, FromSql, FromSqlError, FromSqlResult, ValueRef},
 };
 
-use crate::{CalendarId, EventId, ListId, MailId, Recurrence, Result, StepId, TaskId};
+use crate::{CalendarId, DeviceId, EventId, ListId, MailId, Recurrence, Result, StepId, TaskId};
 
 macro_rules! ids_as_text {
     ($($name:ident),*) => {$(
@@ -29,7 +31,9 @@ macro_rules! ids_as_text {
     )*};
 }
 
-ids_as_text!(CalendarId, ListId, TaskId, StepId, EventId, MailId);
+ids_as_text!(
+    CalendarId, ListId, TaskId, StepId, EventId, MailId, DeviceId
+);
 
 /// Rounds down, so a time is never stored as later than it was.
 pub fn seconds(at: Timestamp) -> i64 {
@@ -50,8 +54,10 @@ pub fn zone_from_text(text: &str) -> Result<TimeZone> {
 
 /// The values for `repeat_rule` and `repeat_except`.
 pub fn repeat_to_columns(repeat: Option<&Recurrence>) -> Result<(Option<&str>, String)> {
-    let except: &[DateTime] = repeat.map_or(&[], |r| &r.except);
-    Ok((repeat.map(Recurrence::rule), serde_json::to_string(except)?))
+    // In order, so that it is the same on every device.
+    let except: BTreeSet<DateTime> = repeat.into_iter().flat_map(|r| r.except.clone()).collect();
+    let except = serde_json::to_string(&except)?;
+    Ok((repeat.map(Recurrence::rule), except))
 }
 
 pub fn repeat_from_row(row: &Row) -> Result<Option<Recurrence>> {
