@@ -16,6 +16,8 @@ pub enum Error {
     NewerDatabase { found: u32, supported: u32 },
     #[error("no task with id {0}")]
     TaskNotFound(TaskId),
+    #[error("it was deleted in the meantime")]
+    Deleted,
     #[error("an event needs a date")]
     EventNeedsDate,
     #[error("the other device runs a version of Seiton that this one can't sync with")]

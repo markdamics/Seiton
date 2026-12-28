@@ -213,6 +213,7 @@ impl Server {
             Request::OpenTasks => json(store().open_tasks()?),
             Request::DoneTasks { since } => json(store().done_tasks(since)?),
             Request::SaveTask(task) => json(store().save_task(&task)?),
+            Request::UpdateTask(edit) => json(store().update_task(&edit.before, &edit.after)?),
             Request::DeleteTask { id } => json(store().delete_task(id)?),
             Request::CompleteTask { id } => json(store().complete_task(id, now.timestamp(), tz)?),
             Request::ReopenTask { id } => json(store().reopen_task(id)?),
@@ -220,11 +221,15 @@ impl Server {
 
             Request::Event { id } => json(store().event(id)?),
             Request::SaveEvent(event) => json(store().save_event(&event)?),
+            Request::UpdateEvent(edit) => json(store().update_event(&edit.before, &edit.after)?),
             Request::DeleteEvent { id } => json(store().delete_event(id)?),
             Request::CancelOccurrence(occurrence) => json(store().cancel_occurrence(&occurrence)?),
 
             Request::Calendars => json(store().calendars()?),
             Request::SaveCalendar(calendar) => json(store().save_calendar(&calendar)?),
+            Request::UpdateCalendar(edit) => {
+                json(store().update_calendar(&edit.before, &edit.after)?)
+            }
             Request::DeleteCalendar { id } => json(store().delete_calendar(id)?),
             Request::Lists => json(store().lists()?),
             Request::SaveList(list) => json(store().save_list(&list)?),
@@ -232,6 +237,9 @@ impl Server {
             Request::Mail { id } => json(store().mail(id)?),
             Request::Settings => json(store().settings()?),
             Request::SaveSettings(settings) => json(store().save_settings(&settings)?),
+            Request::UpdateSettings(edit) => {
+                json(store().update_settings(&edit.before, &edit.after)?)
+            }
 
             // These can wait for the user, so they must not lock the store.
             Request::SetPassword { account, password } => {
@@ -258,19 +266,21 @@ fn changes(request: &Request) -> &'static [Change] {
     match request {
         Request::QuickAddTask { .. }
         | Request::SaveTask(_)
+        | Request::UpdateTask(_)
         | Request::DeleteTask { .. }
         | Request::CompleteTask { .. }
         | Request::ReopenTask { .. }
         | Request::PlanTask { .. } => &[Change::Tasks],
         Request::QuickAddEvent { .. }
         | Request::SaveEvent(_)
+        | Request::UpdateEvent(_)
         | Request::DeleteEvent { .. }
         | Request::CancelOccurrence(_) => &[Change::Events],
-        Request::SaveCalendar(_) => &[Change::Calendars],
+        Request::SaveCalendar(_) | Request::UpdateCalendar(_) => &[Change::Calendars],
         Request::DeleteCalendar { .. } => &[Change::Calendars, Change::Events],
         Request::SaveList(_) => &[Change::Lists],
         Request::DeleteList { .. } => &[Change::Lists, Change::Tasks],
-        Request::SaveSettings(_) => &[Change::Settings],
+        Request::SaveSettings(_) | Request::UpdateSettings(_) => &[Change::Settings],
         Request::Version
         | Request::Subscribe
         | Request::Agenda { .. }

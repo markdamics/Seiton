@@ -99,10 +99,9 @@ Tasks, steps, lists, events, calendars, planning settings, saved mail and the li
 
 When two devices do the same thing before syncing, the new item gets the same id on both, so it isn't there twice. This covers the next task after finishing a repeating one, a moved occurrence, and saved mail.
 
-Still to solve:
+An app that edits an item sends it as it was when it was opened and as the user left it, and only the difference is applied. A change that arrives from another device while an editor is open is kept.
 
-- **Default list and calendar:** each new device makes its own, so pairing would leave two of each. A device that is being paired must drop its unused ones.
-- **Editing during a sync:** apps save whole items, so an editor that was open while a change arrived would overwrite it. Apps should save only the fields the user changed.
+Still to solve: each new device makes its own default list and calendar, so pairing would leave two of each. A device that is being paired must drop its unused ones.
 
 ### Losing a device
 

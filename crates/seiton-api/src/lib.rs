@@ -84,7 +84,10 @@ pub enum Request {
     DoneTasks {
         since: Timestamp,
     },
+    /// For new tasks, and to bring back a deleted one.
     SaveTask(Task),
+    /// The [`Task`] with the edit applied
+    UpdateTask(Box<Edit<Task>>),
     DeleteTask {
         id: TaskId,
     },
@@ -108,6 +111,8 @@ pub enum Request {
     /// The [`EventId`] under which it is stored. That is the one it came with,
     /// unless the event replaces one occurrence of another.
     SaveEvent(Event),
+    /// The [`Event`] with the edit applied
+    UpdateEvent(Box<Edit<Event>>),
     /// For a repeating event, this deletes every occurrence.
     DeleteEvent {
         id: EventId,
@@ -118,6 +123,8 @@ pub enum Request {
     /// A list of [`Calendar`]
     Calendars,
     SaveCalendar(Calendar),
+    /// The [`Calendar`] with the edit applied
+    UpdateCalendar(Edit<Calendar>),
     /// Also deletes the calendar's events.
     DeleteCalendar {
         id: CalendarId,
@@ -136,6 +143,8 @@ pub enum Request {
     /// [`Settings`]
     Settings,
     SaveSettings(Settings),
+    /// The [`Settings`] with the edit applied
+    UpdateSettings(Edit<Settings>),
 
     /// Stores an account's password in the Secret Service. This can wait for
     /// the user to unlock it. There is no request that returns a password.
@@ -150,6 +159,15 @@ pub enum Request {
     DeletePassword {
         account: String,
     },
+}
+
+/// A change the user made to an item. Only what differs between the two is
+/// changed, so whatever else happened to the item since it was opened is kept.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Edit<T> {
+    /// The item as the app got it, before the user changed anything.
+    pub before: T,
+    pub after: T,
 }
 
 /// What happens in some range of days.

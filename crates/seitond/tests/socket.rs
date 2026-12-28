@@ -114,6 +114,23 @@ fn a_task_from_quick_add_to_done() {
 }
 
 #[test]
+fn two_editors_dont_overwrite_each_other() {
+    let service = Service::start();
+    let (mut one, mut two) = (service.client(), service.client());
+    let before = one.call("quick_add_task", json!({"text": "Groceries"}));
+    let edit = |field: &str, value: &str| {
+        let mut after = before.clone();
+        after[field] = json!(value);
+        json!({"before": before, "after": after})
+    };
+    one.call("update_task", edit("title", "Shopping"));
+    let updated = two.call("update_task", edit("notes", "Milk"));
+    assert_eq!(updated["title"], "Shopping");
+    assert_eq!(updated["notes"], "Milk");
+    assert_eq!(one.call("open_tasks", Value::Null), json!([updated]));
+}
+
+#[test]
 fn an_event_goes_to_the_oldest_calendar() {
     let service = Service::start();
     let mut client = service.client();

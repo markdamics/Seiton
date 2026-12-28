@@ -22,7 +22,8 @@ impl Store {
         Ok(load_events(&self.conn, "id = ?1", [id])?.pop())
     }
 
-    /// Adds the event, or updates it if it is already stored.
+    /// Adds the event, or replaces it if it is already stored. For an edit in
+    /// an app, use [`update_event`](Self::update_event).
     ///
     /// To change one occurrence of a repeating event, save a new event with
     /// `replaces` set. Its id is ignored, because it depends on the occurrence.

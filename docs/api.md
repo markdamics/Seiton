@@ -21,6 +21,20 @@ The reply has either a `result` or an `error`, which is text to show to the user
 {"id": 1, "error": "no task with id 019b…"}
 ```
 
+## Editing
+
+An item can change while the user is editing it, for example because another device was synced. To keep both changes, send an edit with the item as it was when it was opened and as the user left it:
+
+```json
+{"id": 2, "method": "update_task", "params": {"before": {"title": "Groceries", …}, "after": {"title": "Shopping", …}}}
+```
+
+Both are whole items. Only what differs between them is changed, and the result is the item as it is stored now. The same goes for `update_event`, `update_calendar` and `update_settings`.
+
+If the item was deleted in the meantime, the reply is an error. Sending it with `save_task` or `save_event` brings it back, so ask the user first.
+
+The `save_…` requests replace the whole item. Use them for new items, and for one moved occurrence of a repeating event.
+
 ## Changes
 
 After a `subscribe` request, the client also gets a message whenever something changes, including through its own requests:

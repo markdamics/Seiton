@@ -22,7 +22,7 @@ pub type Fields = BTreeMap<String, Value>;
 pub const EXISTS: &str = "exists";
 /// Cancelled occurrences are a field each, so that cancelling two of them on
 /// two devices keeps both.
-const EXCEPT: &str = "except:";
+pub const EXCEPT: &str = "except:";
 
 /// In the order in which they refer to each other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

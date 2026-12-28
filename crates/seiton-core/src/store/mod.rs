@@ -1,6 +1,7 @@
 //! The local database. Each device has its own.
 
 mod changes;
+mod edits;
 mod events;
 mod plan;
 mod reminders;
@@ -103,6 +104,8 @@ impl Store {
         load_settings(&self.conn)
     }
 
+    /// Replaces all settings. For an edit in an app, use
+    /// [`update_settings`](Self::update_settings).
     pub fn save_settings(&mut self, settings: &Settings) -> Result<()> {
         self.write(|changes| save_settings(changes, &load_settings(changes.conn)?, settings))
     }
@@ -111,6 +114,8 @@ impl Store {
         load_calendars(&self.conn)
     }
 
+    /// Adds the calendar, or replaces it. For an edit in an app, use
+    /// [`update_calendar`](Self::update_calendar).
     pub fn save_calendar(&mut self, calendar: &Calendar) -> Result<()> {
         self.write(|changes| save_calendar(changes, calendar))
     }

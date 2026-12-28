@@ -49,7 +49,8 @@ impl Store {
         )
     }
 
-    /// Adds the task, or updates it if it is already stored.
+    /// Adds the task, or replaces it if it is already stored. For an edit in
+    /// an app, use [`update_task`](Self::update_task).
     pub fn save_task(&mut self, task: &Task) -> Result<()> {
         self.write(|changes| save_task(changes, task))
     }
@@ -186,7 +187,7 @@ fn next_task(task: &Task, id: TaskId, now: Timestamp, tz: &TimeZone) -> Result<O
     Ok(Some(next))
 }
 
-fn load_task(conn: &Connection, id: TaskId) -> Result<Option<Task>> {
+pub(super) fn load_task(conn: &Connection, id: TaskId) -> Result<Option<Task>> {
     Ok(load_tasks(conn, "id = ?1", [id])?.pop())
 }
 
