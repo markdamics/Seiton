@@ -1,0 +1,29 @@
+[package]
+name = "seitond"
+description = "Background service for Seiton on Linux"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "seitond"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+jiff.workspace = true
+secret-service.workspace = true
+seiton-api.workspace = true
+seiton-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+signal-hook.workspace = true
+zbus.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -1,0 +1,370 @@
+mod common;
+
+use common::{World, at, local, range, ts, tz};
+use jiff::{civil::date, tz::TimeZone};
+use seiton_core::{
+    Event, EventTime, Interval, ItemId, Mail, MailId, Recurrence, Reminder, Replaces, Step, Store,
+    store::SearchKind,
+};
+
+fn titles(world: &World, range: Interval) -> Vec<String> {
+    let found = world.store.occurrences(range, &tz()).unwrap();
+    found
+        .iter()
+        .map(|o| {
+            format!(
+                "{} {}",
+                local(o.time.interval(&tz()).unwrap().start),
+                o.event.title
+            )
+        })
+        .collect()
+}
+
+fn mail() -> Mail {
+    Mail {
+        id: MailId::new(),
+        message_id: "<1@example.com>".into(),
+        from_name: "Anna Kovács".into(),
+        from_address: "anna@example.com".into(),
+        subject: "Lease renewal".into(),
+        body: "Could you send me the signed copy by Wednesday?".into(),
+        received_at: ts("2026-12-28T08:52"),
+    }
+}
+
+#[test]
+fn keeps_everything_after_reopening() {
+    let path = std::env::temp_dir().join(format!("seiton-test-{}.db", MailId::new()));
+    let mut world = World::new();
+    world.store = Store::open(&path).unwrap();
+    world.store.save_list(&world.list).unwrap();
+    world.store.save_calendar(&world.calendar).unwrap();
+    let mail = mail();
+    world.store.save_mail(&mail).unwrap();
+
+    let mut task = world.new_task("Send signed lease");
+    task.notes = "Two copies".into();
+    task.due = Some(date(2026, 12, 30));
+    task.planned_at = Some(ts("2026-12-28T12:00"));
+    task.minutes = Some(25);
+    task.steps = vec![Step::new("Print"), Step::new("Sign")];
+    task.steps[0].done = true;
+    task.repeat = Some(Recurrence::new("FREQ=YEARLY").unwrap());
+    task.reminders = vec![Reminder { minutes_before: 5 }];
+    task.mail_id = Some(mail.id);
+    world.store.save_task(&task).unwrap();
+
+    let mut event = world.new_event("Dentist", "2026-12-28T14:30", 45);
+    event.location = "Main street 1".into();
+    let mut repeat = Recurrence::new("FREQ=MONTHLY").unwrap();
+    repeat.except.push("2027-01-28T14:30".parse().unwrap());
+    event.repeat = Some(repeat);
+    world.store.save_event(&event).unwrap();
+    let mut settings = world.store.settings().unwrap();
+    settings.task_minutes = 45;
+    world.store.save_settings(&settings).unwrap();
+
+    drop(world.store);
+    let store = Store::open(&path).unwrap();
+    assert_eq!(store.task(task.id).unwrap(), Some(task));
+    assert_eq!(store.event(event.id).unwrap(), Some(event));
+    assert_eq!(store.mail(mail.id).unwrap(), Some(mail));
+    assert_eq!(store.settings().unwrap(), settings);
+    assert_eq!(store.lists().unwrap(), [world.list]);
+    assert_eq!(store.calendars().unwrap(), [world.calendar]);
+    drop(store);
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+    }
+}
+
+#[test]
+fn saving_again_updates() {
+    let mut world = World::new();
+    let mut task = world.new_task("Groceries");
+    task.steps = vec![Step::new("Check the fridge"), Step::new("Go")];
+    world.store.save_task(&task).unwrap();
+    task.title = "Shopping".into();
+    task.steps.remove(0);
+    world.store.save_task(&task).unwrap();
+    assert_eq!(world.store.open_tasks().unwrap(), [task]);
+}
+
+#[test]
+fn open_tasks_start_with_those_that_need_a_time() {
+    let mut world = World::new();
+    world.task("Planned", "2026-12-28T12:00", 30);
+    let someday = world.new_task("Someday");
+    let mut soon = world.new_task("Soon");
+    soon.due = Some(date(2026, 12, 30));
+    world.store.save_task(&someday).unwrap();
+    world.store.save_task(&soon).unwrap();
+    let open = world.store.open_tasks().unwrap();
+    let order: Vec<_> = open.iter().map(|t| &*t.title).collect();
+    assert_eq!(order, ["Soon", "Someday", "Planned"]);
+}
+
+#[test]
+fn completing_and_reopening() {
+    let mut world = World::new();
+    let task = world.task("Gym", "2026-12-28T08:15", 45);
+    let now = ts("2026-12-28T09:00");
+    assert_eq!(
+        world.store.complete_task(task.id, now, &tz()).unwrap(),
+        None
+    );
+    assert!(world.store.open_tasks().unwrap().is_empty());
+    assert_eq!(world.store.done_tasks(now).unwrap().len(), 1);
+    world.store.reopen_task(task.id).unwrap();
+    assert_eq!(world.store.open_tasks().unwrap(), [task]);
+}
+
+#[test]
+fn completing_a_repeating_task_adds_the_next_one() {
+    let mut world = World::new();
+    let mut task = world.task("Gym", "2026-12-21T08:15", 45);
+    task.repeat = Some(Recurrence::new("FREQ=WEEKLY;COUNT=4").unwrap());
+    task.due = Some(date(2026, 12, 22));
+    task.steps = vec![Step::new("Pack")];
+    task.steps[0].done = true;
+    world.store.save_task(&task).unwrap();
+
+    // Done a week late: the 28th is past as well, so skip to 4 January.
+    let now = ts("2026-12-28T09:00");
+    let next = world
+        .store
+        .complete_task(task.id, now, &tz())
+        .unwrap()
+        .unwrap();
+    assert_eq!(next.planned_at, Some(ts("2027-01-04T08:15")));
+    assert_eq!(next.due, Some(date(2027, 1, 5)));
+    assert_eq!(next.repeat.as_ref().unwrap().rule(), "FREQ=WEEKLY;COUNT=2");
+    assert!(!next.steps[0].done);
+    assert_eq!(world.store.open_tasks().unwrap(), [next]);
+
+    // Doing it again adds nothing, even after reopening it.
+    assert_eq!(
+        world.store.complete_task(task.id, now, &tz()).unwrap(),
+        None
+    );
+    world.store.reopen_task(task.id).unwrap();
+    assert_eq!(
+        world.store.complete_task(task.id, now, &tz()).unwrap(),
+        None
+    );
+    assert_eq!(world.store.open_tasks().unwrap().len(), 1);
+}
+
+#[test]
+fn a_repeating_task_without_a_time_may_be_due_today() {
+    let mut world = World::new();
+    let mut task = world.new_task("Water plants");
+    task.due = Some(date(2026, 12, 27));
+    task.repeat = Some(Recurrence::new("FREQ=DAILY").unwrap());
+    world.store.save_task(&task).unwrap();
+    let now = ts("2026-12-28T09:00");
+    let next = world
+        .store
+        .complete_task(task.id, now, &tz())
+        .unwrap()
+        .unwrap();
+    assert_eq!(next.due, Some(date(2026, 12, 28)));
+}
+
+#[test]
+fn repeating_events_keep_their_local_time() {
+    let mut world = World::new();
+    let mut event = world.new_event("Class", "2026-03-23T09:00", 60);
+    event.repeat = Some(Recurrence::new("FREQ=WEEKLY").unwrap());
+    world.store.save_event(&event).unwrap();
+    // The clocks change on 29 March.
+    let found = titles(&world, range("2026-03-23T00:00", "2026-04-06T00:00"));
+    assert_eq!(found, ["Mon 09:00 Class", "Mon 09:00 Class"]);
+}
+
+#[test]
+fn a_time_skipped_by_a_clock_change_moves_forward() {
+    let mut world = World::new();
+    let mut event = world.new_event("Night", "2026-03-28T02:30", 30);
+    event.repeat = Some(Recurrence::new("FREQ=DAILY").unwrap());
+    world.store.save_event(&event).unwrap();
+    let found = titles(&world, range("2026-03-28T00:00", "2026-03-31T00:00"));
+    assert_eq!(
+        found,
+        ["Sat 02:30 Night", "Sun 03:30 Night", "Mon 02:30 Night"]
+    );
+}
+
+#[test]
+fn events_keep_their_own_time_zone() {
+    let mut world = World::new();
+    let start = "2026-12-28T09:00[America/New_York]".parse().unwrap();
+    let time = EventTime::Timed { start, minutes: 30 };
+    let event = Event::new(world.calendar.id, "Call", time);
+    world.store.save_event(&event).unwrap();
+    let day = range("2026-12-28T00:00", "2026-12-29T00:00");
+    assert_eq!(titles(&world, day), ["Mon 15:00 Call"]);
+    assert_eq!(world.store.event(event.id).unwrap(), Some(event));
+}
+
+#[test]
+fn all_day_events_cover_the_users_day() {
+    let mut world = World::new();
+    let time = EventTime::AllDay {
+        start: date(2027, 1, 1),
+        days: 2,
+    };
+    let event = Event::new(world.calendar.id, "Holiday", time);
+    world.store.save_event(&event).unwrap();
+    for zone in ["Pacific/Kiritimati", "Pacific/Pago_Pago", "Europe/Budapest"] {
+        let tz = TimeZone::get(zone).unwrap();
+        let count = |day: i8| {
+            let day = date(2027, 1, day);
+            let midnight =
+                |d: jiff::civil::Date| d.to_zoned_datetime(tz.clone()).unwrap().timestamp();
+            let range = Interval {
+                start: midnight(day),
+                end: midnight(day.tomorrow().unwrap()),
+            };
+            world.store.occurrences(range, &tz).unwrap().len()
+        };
+        assert_eq!([count(1), count(2), count(3)], [1, 1, 0], "{zone}");
+    }
+    // And they leave the day free for planning.
+    assert_eq!(
+        world
+            .store
+            .free_time(date(2027, 1, 1), &tz())
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn an_event_from_yesterday_that_is_still_going_is_found() {
+    let mut world = World::new();
+    let mut event = world.new_event("Night shift", "2026-12-01T22:00", 480);
+    event.repeat = Some(Recurrence::new("FREQ=DAILY").unwrap());
+    world.store.save_event(&event).unwrap();
+    let found = titles(&world, range("2026-12-28T05:00", "2026-12-28T07:00"));
+    assert_eq!(found, ["Sun 22:00 Night shift"]);
+}
+
+#[test]
+fn moving_and_cancelling_one_occurrence() {
+    let mut world = World::new();
+    let mut class = world.new_event("Class", "2026-12-28T09:00", 60);
+    class.repeat = Some(Recurrence::new("FREQ=DAILY;COUNT=4").unwrap());
+    world.store.save_event(&class).unwrap();
+    let week = range("2026-12-28T00:00", "2027-01-04T00:00");
+
+    let mut moved = world.new_event("Class", "2026-12-29T15:00", 60);
+    moved.replaces = Some(Replaces {
+        series: class.id,
+        original_start: "2026-12-29T09:00".parse().unwrap(),
+    });
+    world.store.save_event(&moved).unwrap();
+    assert_eq!(
+        titles(&world, week),
+        [
+            "Mon 09:00 Class",
+            "Tue 15:00 Class",
+            "Wed 09:00 Class",
+            "Thu 09:00 Class"
+        ]
+    );
+
+    // Cancel the moved one and a plain one.
+    let found = world.store.occurrences(week, &tz()).unwrap();
+    world.store.cancel_occurrence(&found[1]).unwrap();
+    world.store.cancel_occurrence(&found[2]).unwrap();
+    assert_eq!(titles(&world, week), ["Mon 09:00 Class", "Thu 09:00 Class"]);
+
+    world.store.delete_event(class.id).unwrap();
+    assert!(titles(&world, week).is_empty());
+}
+
+#[test]
+fn cancelling_a_single_event_deletes_it() {
+    let mut world = World::design_week();
+    let day = range("2026-12-28T00:00", "2026-12-29T00:00");
+    let found = world.store.occurrences(day, &tz()).unwrap();
+    world.store.cancel_occurrence(&found[0]).unwrap();
+    assert_eq!(titles(&world, day), ["Mon 14:30 Dentist"]);
+}
+
+#[test]
+fn search_finds_words_by_their_start() {
+    let mut world = World::design_week();
+    let mut task = world.new_task("Reply about the rent");
+    task.steps = vec![Step::new("Find the lease")];
+    world.store.save_task(&task).unwrap();
+    let mail = mail();
+    world.store.save_mail(&mail).unwrap();
+    let find = |kind, text: &str| -> Vec<String> {
+        let hits = world.store.search(kind, text, 10).unwrap();
+        hits.into_iter().map(|hit| hit.title).collect()
+    };
+
+    // A match in the title comes before one in a step.
+    assert_eq!(
+        find(SearchKind::Task, "leas"),
+        ["Sign the lease", "Reply about the rent"]
+    );
+    assert_eq!(find(SearchKind::Event, "mark"), ["Lunch with Márk"]);
+    assert_eq!(
+        find(SearchKind::Mail, "KOVÁCS wednesday"),
+        ["Lease renewal"]
+    );
+    assert_eq!(
+        find(SearchKind::Mail, "anna@example.com"),
+        ["Lease renewal"]
+    );
+    assert!(find(SearchKind::Task, "lease dentist").is_empty());
+    for odd in ["", "  ", "\"", "a OR", "NEAR(", "*", "title:", "'; --"] {
+        find(SearchKind::Task, odd);
+    }
+    let hit = &world.store.search(SearchKind::Mail, "lease", 10).unwrap()[0];
+    assert_eq!(hit.item, ItemId::Mail(mail.id));
+}
+
+#[test]
+fn search_follows_changes_and_deletes() {
+    let mut world = World::design_week();
+    let mut task = world.task("Old name", "2026-12-28T18:00", 30);
+    task.title = "New name".into();
+    world.store.save_task(&task).unwrap();
+    let count = |world: &World, text| {
+        let kinds = [SearchKind::Task, SearchKind::Event];
+        kinds.map(|kind| world.store.search(kind, text, 10).unwrap().len())
+    };
+    assert_eq!(count(&world, "old"), [0, 0]);
+    assert_eq!(count(&world, "new"), [1, 0]);
+    assert_eq!(count(&world, "dentist"), [0, 1]);
+    world.store.delete_calendar(world.calendar.id).unwrap();
+    world.store.delete_list(world.list.id).unwrap();
+    assert_eq!(count(&world, "new"), [0, 0]);
+    assert_eq!(count(&world, "dentist"), [0, 0]);
+}
+
+#[test]
+fn deleting_mail_keeps_the_task_made_from_it() {
+    let mut world = World::new();
+    let mail = mail();
+    world.store.save_mail(&mail).unwrap();
+    let mut task = world.new_task("Send signed lease");
+    task.mail_id = Some(mail.id);
+    world.store.save_task(&task).unwrap();
+    world.store.delete_mail(mail.id).unwrap();
+    assert_eq!(world.store.task(task.id).unwrap().unwrap().mail_id, None);
+}
+
+#[test]
+fn occurrences_know_their_exact_time() {
+    let world = World::design_week();
+    let day = range("2026-12-28T00:00", "2026-12-29T00:00");
+    let found = world.store.occurrences(day, &tz()).unwrap();
+    assert_eq!(found[0].original_start(), at("2026-12-28T13:00").datetime());
+}

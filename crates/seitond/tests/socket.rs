@@ -1,0 +1,218 @@
+//! Runs the real service, in folders of its own and without D-Bus.
+
+use std::{
+    io::{BufRead, BufReader, Write},
+    os::unix::net::UnixStream,
+    path::PathBuf,
+    process::{Child, Command, Stdio},
+    thread::sleep,
+    time::{Duration, Instant},
+};
+
+use seiton_core::{Calendar, Task, TaskList};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+struct Service {
+    process: Child,
+    folder: TempDir,
+}
+
+impl Service {
+    fn start() -> Self {
+        let folder = tempfile::tempdir().unwrap();
+        let process = command(&folder).spawn().unwrap();
+        let service = Self { process, folder };
+        service.wait_for(|s| UnixStream::connect(s.socket()).is_ok());
+        service
+    }
+
+    fn socket(&self) -> PathBuf {
+        self.folder.path().join("seiton.sock")
+    }
+
+    fn wait_for(&self, done: impl Fn(&Self) -> bool) {
+        let start = Instant::now();
+        while !done(self) {
+            assert!(start.elapsed() < Duration::from_secs(10), "timed out");
+            sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn client(&self) -> Client {
+        let stream = UnixStream::connect(self.socket()).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        Client(BufReader::new(stream))
+    }
+}
+
+impl Drop for Service {
+    fn drop(&mut self) {
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
+}
+
+fn command(folder: &TempDir) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_seitond"));
+    for variable in ["XDG_RUNTIME_DIR", "XDG_DATA_HOME", "XDG_STATE_HOME"] {
+        command.env(variable, folder.path());
+    }
+    command
+        .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent")
+        .env_remove("NOTIFY_SOCKET")
+        .stderr(Stdio::null());
+    command
+}
+
+struct Client(BufReader<UnixStream>);
+
+impl Client {
+    fn send(&mut self, line: &str) {
+        writeln!(self.0.get_mut(), "{line}").unwrap();
+    }
+
+    fn receive(&mut self) -> Value {
+        let mut line = String::new();
+        self.0.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap()
+    }
+
+    fn call(&mut self, method: &str, params: Value) -> Value {
+        self.send(&json!({"id": 1, "method": method, "params": params}).to_string());
+        let reply = self.receive();
+        assert_eq!(reply["id"], 1, "{reply}");
+        assert!(reply.get("error").is_none(), "{reply}");
+        reply["result"].clone()
+    }
+}
+
+#[test]
+fn a_task_from_quick_add_to_done() {
+    let service = Service::start();
+    let mut client = service.client();
+    let added = client.call(
+        "quick_add_task",
+        json!({"text": "Call the bank tomorrow 14:00 for 20 min"}),
+    );
+    let task: Task = serde_json::from_value(added).unwrap();
+    assert_eq!(task.title, "Call the bank");
+    assert_eq!(task.minutes, Some(20));
+
+    let tz = jiff::tz::TimeZone::system();
+    let day = tz.to_datetime(task.planned_at.unwrap()).date();
+    let agenda = client.call("agenda", json!({"from": day, "days": 1}));
+    assert_eq!(agenda["tasks"][0]["title"], "Call the bank");
+    let next_day = day.tomorrow().unwrap();
+    let agenda = client.call("agenda", json!({"from": next_day, "days": 1}));
+    assert_eq!(agenda, json!({"occurrences": [], "tasks": []}));
+
+    client.call("complete_task", json!({"id": task.id}));
+    assert_eq!(client.call("open_tasks", Value::Null), json!([]));
+}
+
+#[test]
+fn an_event_goes_to_the_oldest_calendar() {
+    let service = Service::start();
+    let mut client = service.client();
+    // Sorts before the first one, which must not make it the default.
+    client.call("save_calendar", json!(Calendar::new("A", "#000000")));
+    let calendars = client.call("calendars", Value::Null);
+    assert_eq!(calendars[1]["name"], "Personal");
+    let event = client.call("quick_add_event", json!({"text": "Dentist fri 9:00"}));
+    assert_eq!(event["calendar_id"], calendars[1]["id"]);
+
+    // What the agenda returns can be sent back to cancel it.
+    let day = &event["time"]["start"].as_str().unwrap()[..10];
+    let agenda = client.call("agenda", json!({"from": day, "days": 1}));
+    client.call("cancel_occurrence", agenda["occurrences"][0].clone());
+    let agenda = client.call("agenda", json!({"from": day, "days": 1}));
+    assert_eq!(agenda["occurrences"], json!([]));
+}
+
+#[test]
+fn only_subscribers_hear_about_changes() {
+    let service = Service::start();
+    let (mut watcher, mut other) = (service.client(), service.client());
+    watcher.call("subscribe", Value::Null);
+    let list = TaskList::new("Home");
+    other.call("save_list", json!(list));
+    other.call("lists", Value::Null);
+    other.call("delete_list", json!({"id": list.id}));
+    assert_eq!(watcher.receive(), json!({"changed": ["lists"]}));
+    assert_eq!(watcher.receive(), json!({"changed": ["lists", "tasks"]}));
+}
+
+#[test]
+fn mistakes_get_an_error_and_keep_the_connection() {
+    let service = Service::start();
+    let mut client = service.client();
+    for (line, id) in [
+        ("not json", Value::Null),
+        ("[1]", Value::Null),
+        (r#"{"id": "a", "method": "fly"}"#, json!("a")),
+        (r#"{"id": 2, "method": "task"}"#, json!(2)),
+        (
+            r#"{"id": 3, "method": "quick_add_task", "params": {"text": " "}}"#,
+            json!(3),
+        ),
+    ] {
+        client.send(line);
+        let reply = client.receive();
+        assert_eq!(reply["id"], id, "{reply}");
+        assert!(reply["error"].is_string(), "{reply}");
+    }
+    assert_eq!(
+        client.call("version", Value::Null),
+        env!("CARGO_PKG_VERSION")
+    );
+}
+
+#[test]
+fn a_client_that_stops_reading_does_not_block_others() {
+    let service = Service::start();
+    let (mut stuck, mut other) = (service.client(), service.client());
+    stuck.call("subscribe", Value::Null);
+    let mut list = TaskList::new("Home");
+    // More than fits into the socket and the queue together.
+    for number in 0..2_000 {
+        list.name = number.to_string();
+        other.send(&json!({"id": 1, "method": "save_list", "params": list}).to_string());
+        other.receive();
+    }
+    let mut rest = String::new();
+    while stuck.0.read_line(&mut rest).unwrap() > 0 {
+        rest.clear();
+    }
+}
+
+#[test]
+fn a_second_service_refuses_to_start() {
+    let service = Service::start();
+    let status = command(&service.folder).status().unwrap();
+    assert!(!status.success());
+    service.client().call("version", Value::Null);
+}
+
+#[test]
+fn stops_cleanly_and_recovers_from_a_crash() {
+    let mut service = Service::start();
+    service
+        .client()
+        .call("quick_add_task", json!({"text": "Groceries"}));
+    service.process.kill().unwrap();
+    service.process.wait().unwrap();
+    assert!(service.socket().exists());
+
+    service.process = command(&service.folder).spawn().unwrap();
+    service.wait_for(|s| UnixStream::connect(s.socket()).is_ok());
+    let tasks = service.client().call("open_tasks", Value::Null);
+    assert_eq!(tasks[0]["title"], "Groceries");
+
+    let pid = service.process.id().to_string();
+    assert!(Command::new("kill").arg(pid).status().unwrap().success());
+    assert!(service.process.wait().unwrap().success());
+    assert!(!service.socket().exists());
+}

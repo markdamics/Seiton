@@ -1,0 +1,23 @@
+use crate::model::TaskId;
+
+pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("database error: {0}")]
+    Database(#[from] rusqlite::Error),
+    #[error("date or time error: {0}")]
+    Time(#[from] jiff::Error),
+    #[error("stored data could not be read: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("invalid repeat rule: {0}")]
+    InvalidRule(String),
+    #[error("the database is version {found}, but this app only knows up to {supported}")]
+    NewerDatabase { found: u32, supported: u32 },
+    #[error("no task with id {0}")]
+    TaskNotFound(TaskId),
+    #[error("an event needs a date")]
+    EventNeedsDate,
+    #[error("{0}")]
+    Invalid(&'static str),
+}
