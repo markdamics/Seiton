@@ -1,0 +1,12 @@
+{
+    "id": "seiton",
+    "name": "Seiton",
+    "description": "What is going on now and next, from the Seiton day planner",
+    "version": "0.1.0",
+    "author": "Seiton",
+    "type": "widget",
+    "capabilities": ["dankbar-widget"],
+    "component": "./SeitonWidget.qml",
+    "icon": "event_note",
+    "permissions": []
+}

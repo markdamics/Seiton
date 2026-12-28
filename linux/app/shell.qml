@@ -1,0 +1,60 @@
+//@ pragma AppId seiton
+
+import QtQuick
+import Quickshell
+import Quickshell.Io
+import qs.services
+
+ShellRoot {
+    id: root
+
+    /// Shows the window here, or closes it if it is already in front.
+    function toggle() {
+        if (Ui.open && window.item?.active)
+            Ui.open = false;
+        else
+            show("");
+    }
+
+    function show(view) {
+        if (view)
+            Ui.go(view);
+        // It may be on another workspace, so open it again on this one.
+        if (Ui.open && !window.item?.active)
+            Ui.open = false;
+        Qt.callLater(() => Ui.open = true);
+    }
+
+    LazyLoader {
+        id: window
+
+        active: Ui.open
+
+        MainWindow {}
+    }
+
+    LazyLoader {
+        active: Ui.quickAdd
+
+        QuickAdd {}
+    }
+
+    AppIcon {}
+
+    IpcHandler {
+        target: "seiton"
+
+        function toggle(): void {
+            root.toggle();
+        }
+
+        /// `view` is "agenda", "calendar", "tasks" or "settings".
+        function open(view: string): void {
+            root.show(["agenda", "calendar", "tasks", "settings"].includes(view) ? view : "agenda");
+        }
+
+        function quickAdd(): void {
+            Ui.quickAdd = !Ui.quickAdd;
+        }
+    }
+}

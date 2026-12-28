@@ -1,0 +1,13 @@
+[Unit]
+Description=Seiton window and quick add
+PartOf=graphical-session.target
+After=graphical-session.target seitond.service
+Wants=seitond.service
+
+[Service]
+ExecStart=/usr/bin/env qs -c seiton
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target

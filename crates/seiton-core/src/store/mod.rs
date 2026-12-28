@@ -32,6 +32,7 @@ pub use sync::{Delta, FieldChange, ItemKind, Seen};
 const MIGRATIONS: &[&str] = &[
     include_str!("001_initial.sql"),
     include_str!("002_changes.sql"),
+    include_str!("003_planned_day.sql"),
 ];
 
 /// There is only one set of settings.

@@ -14,7 +14,7 @@ const DAYS_AHEAD: i32 = 30;
 impl Store {
     /// The free time on `day`, between the planning hours in the settings.
     ///
-    /// Timed events and open tasks take up time; all-day events don't.
+    /// Timed events and open tasks take up time; all-day ones don't.
     pub fn free_time(&self, day: Date, tz: &TimeZone) -> Result<Vec<Interval>> {
         self.free_time_without(None, day, tz)
     }
@@ -89,9 +89,9 @@ impl Store {
                 busy.push(occurrence.time.interval(tz)?);
             }
         }
-        for task in self.planned_tasks(within)? {
-            if !task.is_done() && Some(task.id) != skip {
-                busy.extend(task.interval(&settings));
+        for task in self.planned_tasks(within, tz)? {
+            if !task.is_done() && !task.is_all_day() && Some(task.id) != skip {
+                busy.extend(task.interval(&settings, tz)?);
             }
         }
         Ok(free_time(within, &busy))

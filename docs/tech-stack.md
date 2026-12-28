@@ -131,7 +131,7 @@ Hyprland is the only supported desktop.
 | Interface | Quickshell and QML, in its own config separate from the bar |
 | Communication | Unix socket between `seitond` and the interface, with [JSON lines](api.md) |
 | Command line | `seiton`, for testing and shortcuts |
-| Bar popout | Small module in the existing Quickshell bar |
+| Bar popout | Plugin for DankMaterialShell, the existing Quickshell bar |
 | Quick add | Layer-shell overlay |
 | Shortcuts | Bound in the Hyprland config |
 | Theme | Shell colors, Hyprland gaps and corners, with built-in dark and light palettes as the fallback |
@@ -196,7 +196,7 @@ Three tests come before the full app:
 1. Rust core
 2. `seitond`
 3. Change recording and merging in the core (done)
-4. Linux app
+4. Linux app (done, except for what needs the steps below)
 5. Device sync, tested between two `seitond` instances with separate databases
 6. Mail suggestions
 7. Timetable photos

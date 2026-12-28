@@ -368,3 +368,55 @@ fn occurrences_know_their_exact_time() {
     let found = world.store.occurrences(day, &tz()).unwrap();
     assert_eq!(found[0].original_start(), at("2026-12-28T13:00").datetime());
 }
+
+#[test]
+fn a_task_can_take_the_whole_day() {
+    let mut world = World::new();
+    let mut task = world.new_task("Clean up");
+    task.planned_day = Some(date(2026, 12, 28));
+    task.due = Some(date(2026, 12, 30));
+    task.repeat = Some(Recurrence::new("FREQ=WEEKLY").unwrap());
+    task.reminders = vec![Reminder { minutes_before: 0 }];
+    world.store.save_task(&task).unwrap();
+
+    let days = |from: &str, to: &str| Interval {
+        start: ts(from),
+        end: ts(to),
+    };
+    let on = |store: &Store, day: Interval| store.planned_tasks(day, &tz()).unwrap().len();
+    assert_eq!(
+        on(&world.store, days("2026-12-27T00:00", "2026-12-28T00:00")),
+        0
+    );
+    assert_eq!(
+        on(&world.store, days("2026-12-28T00:00", "2026-12-29T00:00")),
+        1
+    );
+    assert_eq!(
+        on(&world.store, days("2026-12-29T00:00", "2026-12-30T00:00")),
+        0
+    );
+
+    // It leaves the day free for other things, and starts at midnight.
+    let free = world.store.free_time(date(2026, 12, 28), &tz()).unwrap();
+    assert_eq!(free.len(), 1);
+    let midnight = days("2026-12-28T00:00", "2026-12-28T00:01");
+    let reminders = world.store.reminders(midnight, &tz()).unwrap();
+    assert!(reminders[0].all_day);
+
+    let next = world
+        .store
+        .complete_task(task.id, ts("2026-12-28T09:00"), &tz())
+        .unwrap()
+        .unwrap();
+    assert_eq!(next.planned_day, Some(date(2027, 1, 4)));
+    assert_eq!(next.planned_at, None);
+    assert_eq!(next.due, Some(date(2027, 1, 6)));
+
+    // An exact time takes the place of the day.
+    let mut timed = next.clone();
+    timed.planned_at = Some(ts("2027-01-04T10:00"));
+    let stored = world.store.update_task(&next, &timed).unwrap();
+    assert_eq!(stored.planned_day, None);
+    assert_eq!(stored.planned_at, timed.planned_at);
+}

@@ -20,7 +20,7 @@ impl Store {
         load_tasks(
             &self.conn,
             "completed_at IS NULL
-             ORDER BY planned_at NULLS FIRST, due NULLS LAST, created_at, id",
+             ORDER BY coalesce(planned_at, unixepoch(planned_day)) NULLS FIRST, due NULLS LAST, created_at, id",
             [],
         )
     }
@@ -35,16 +35,24 @@ impl Store {
     }
 
     /// Tasks planned for some part of `range`, done or not, in order.
-    pub fn planned_tasks(&self, range: Interval) -> Result<Vec<Task>> {
+    /// `tz` decides which days are in it.
+    pub fn planned_tasks(&self, range: Interval, tz: &TimeZone) -> Result<Vec<Task>> {
+        let first_day = tz.to_datetime(range.start).date();
+        // The day that starts right at the end is no longer part of it.
+        let last = range.end.checked_sub(1.nanosecond())?;
+        let last_day = tz.to_datetime(last.max(range.start)).date();
         let settings = self.settings()?;
         load_tasks(
             &self.conn,
-            "planned_at < ?2 AND planned_at + coalesce(minutes, ?3) * 60 > ?1
-             ORDER BY planned_at, id",
+            "(planned_at < ?2 AND planned_at + coalesce(minutes, ?3) * 60 > ?1)
+                OR planned_day BETWEEN ?4 AND ?5
+             ORDER BY coalesce(planned_at, unixepoch(planned_day)), id",
             params![
                 seconds(range.start),
                 seconds(range.end),
-                settings.task_minutes
+                settings.task_minutes,
+                first_day.to_string(),
+                last_day.to_string(),
             ],
         )
     }
@@ -119,8 +127,8 @@ pub(super) fn save_task(changes: &Changes, task: &Task) -> Result<()> {
         changes.record(ItemKind::Step, step.id.0, &fields)?;
     }
     index_task(conn, task.id)?;
-    // Times are stored in whole seconds. Reading them back keeps the rest from
-    // looking like a change the next time.
+    // Times are stored in whole seconds, and a day not next to a time. Reading
+    // the task back keeps the rest from looking like a change the next time.
     if let Some(stored) = load_task(conn, task.id)? {
         changes.record(ItemKind::Task, task.id.0, &task_to_fields(&stored)?)?;
     }
@@ -149,11 +157,11 @@ fn next_task(task: &Task, id: TaskId, now: Timestamp, tz: &TimeZone) -> Result<O
         return Ok(None);
     };
     let today = tz.to_datetime(now).date();
-    let (current, after) = match (task.planned_at, task.due) {
+    let (current, after) = match (task.planned_at, task.planned_day.or(task.due)) {
         (Some(planned), _) => (tz.to_datetime(planned), tz.to_datetime(now)),
-        // Without a time, one due today is not in the past yet.
-        (None, Some(due)) => (
-            due.to_datetime(Time::midnight()),
+        // Without a time, one for today is not in the past yet.
+        (None, Some(day)) => (
+            day.to_datetime(Time::midnight()),
             today.yesterday()?.to_datetime(Time::midnight()),
         ),
         (None, None) => {
@@ -173,8 +181,12 @@ fn next_task(task: &Task, id: TaskId, now: Timestamp, tz: &TimeZone) -> Result<O
         step.id = step.id.copied_to(id);
         step.done = false;
     }
-    if task.planned_at.is_some() {
-        next.planned_at = Some(start.to_zoned_datetime(tz.clone())?.timestamp());
+    if task.planned_at.is_some() || task.is_all_day() {
+        if task.is_all_day() {
+            next.planned_day = Some(start.date());
+        } else {
+            next.planned_at = Some(start.to_zoned_datetime(tz.clone())?.timestamp());
+        }
         // Keep the due date as far from the planned day as it was.
         let days = current.date().until(start.date())?.get_days();
         next.due = task
@@ -220,6 +232,7 @@ pub(super) fn load_tasks(
 fn task_from_row(row: &Row) -> Result<Task> {
     let due: Option<String> = row.get("due")?;
     let planned_at: Option<i64> = row.get("planned_at")?;
+    let planned_day: Option<String> = row.get("planned_day")?;
     let completed_at: Option<i64> = row.get("completed_at")?;
     Ok(Task {
         id: row.get("id")?,
@@ -228,6 +241,7 @@ fn task_from_row(row: &Row) -> Result<Task> {
         notes: row.get("notes")?,
         due: due.map(|due| due.parse()).transpose()?,
         planned_at: planned_at.map(timestamp).transpose()?,
+        planned_day: planned_day.map(|day| day.parse()).transpose()?,
         minutes: row.get("minutes")?,
         steps: Vec::new(),
         repeat: repeat_from_row(row)?,
@@ -242,17 +256,20 @@ fn task_from_row(row: &Row) -> Result<Task> {
 /// on this device.
 pub(super) fn write_task(conn: &Connection, task: &Task) -> Result<()> {
     let (rule, except) = repeat_to_columns(task.repeat.as_ref())?;
+    // Two devices can set one each. The exact time says more.
+    let planned_day = task.planned_day.filter(|_| task.planned_at.is_none());
     conn.execute(
         "INSERT INTO tasks
             (id, list_id, title, notes, due, planned_at, minutes, repeat_rule, repeat_except,
-             reminders, mail_id, created_at, completed_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+             reminders, mail_id, created_at, completed_at, planned_day)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
          ON CONFLICT (id) DO UPDATE SET
             list_id = excluded.list_id, title = excluded.title, notes = excluded.notes,
             due = excluded.due, planned_at = excluded.planned_at, minutes = excluded.minutes,
             repeat_rule = excluded.repeat_rule, repeat_except = excluded.repeat_except,
             reminders = excluded.reminders, mail_id = excluded.mail_id,
-            created_at = excluded.created_at, completed_at = excluded.completed_at",
+            created_at = excluded.created_at, completed_at = excluded.completed_at,
+            planned_day = excluded.planned_day",
         params![
             task.id,
             task.list_id,
@@ -267,6 +284,7 @@ pub(super) fn write_task(conn: &Connection, task: &Task) -> Result<()> {
             task.mail_id,
             seconds(task.created_at),
             task.completed_at.map(seconds),
+            planned_day.map(|day| day.to_string()),
         ],
     )?;
     Ok(())

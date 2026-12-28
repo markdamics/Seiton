@@ -660,3 +660,20 @@ fn replacement_ids_depend_on_the_occurrence_only() {
     assert_eq!(id("2026-12-29T09:00"), id("2026-12-29T09:00:00"));
     assert_ne!(id("2026-12-29T09:00"), id("2026-12-30T09:00"));
 }
+
+#[test]
+fn an_exact_time_wins_over_a_whole_day() {
+    let mut pair = Pair::new();
+    let mut timed = pair.task.clone();
+    timed.planned_at = Some(ts("2026-12-28T08:15"));
+    let mut all_day = pair.task.clone();
+    all_day.planned_day = Some("2026-12-29".parse().unwrap());
+    pair.laptop.at(1).update_task(&pair.task, &timed).unwrap();
+    pair.phone.at(2).update_task(&pair.task, &all_day).unwrap();
+    pair.sync();
+    for device in [&pair.laptop, &pair.phone] {
+        let task = device.store.task(timed.id).unwrap().unwrap();
+        assert_eq!(task.planned_at, timed.planned_at);
+        assert_eq!(task.planned_day, None);
+    }
+}

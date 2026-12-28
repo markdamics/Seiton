@@ -169,7 +169,7 @@ impl Server {
                 let store = store();
                 json(Agenda {
                     occurrences: store.occurrences(range, tz)?,
-                    tasks: store.planned_tasks(range)?,
+                    tasks: store.planned_tasks(range, tz)?,
                 })
             }
             Request::FreeTime { day } => json(store().free_time(day, tz)?),

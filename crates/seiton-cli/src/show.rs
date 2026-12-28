@@ -20,6 +20,9 @@ pub fn task(task: &Task, tz: &TimeZone) -> String {
     if let Some(start) = task.planned_at {
         line += &format!("  {}", day_and_time(start, tz));
     }
+    if let Some(day) = task.planned_day {
+        line += &format!("  {}", day.strftime("%a %-d %b"));
+    }
     if let Some(minutes) = task.minutes {
         line += &format!("  {minutes} min");
     }
@@ -75,10 +78,16 @@ pub fn agenda(agenda: &Agenda, settings: &Settings, tz: &TimeZone) -> seiton_cor
         ));
     }
     for task in &agenda.tasks {
-        if let Some(interval) = task.interval(settings) {
+        if let Some(interval) = task.interval(settings, tz)? {
             let mark = if task.is_done() { "[x]" } else { "[ ]" };
             let title = format!("{mark} {}", task.title);
-            items.push((interval.start, true, times(&interval, tz), title));
+            let all_day = task.is_all_day();
+            let when = if all_day {
+                "all day".to_owned()
+            } else {
+                times(&interval, tz)
+            };
+            items.push((interval.start, !all_day, when, title));
         }
     }
     items.sort();
@@ -115,6 +124,8 @@ mod tests {
         };
         let mut groceries = Task::new(ListId::new(), "Groceries", Timestamp::UNIX_EPOCH);
         groceries.planned_at = Some("2026-12-28T07:00:00Z".parse().unwrap());
+        let mut taxes = Task::new(ListId::new(), "Taxes", Timestamp::UNIX_EPOCH);
+        taxes.planned_day = Some("2026-12-29".parse().unwrap());
         let agenda = Agenda {
             occurrences: vec![
                 occurrence(
@@ -133,12 +144,12 @@ mod tests {
                     },
                 ),
             ],
-            tasks: vec![groceries],
+            tasks: vec![groceries, taxes],
         };
         assert_eq!(
             super::agenda(&agenda, &Settings::default(), &tz).unwrap(),
             "Monday 28 December\n  all day      Birthday\n  08:00–08:30  [ ] Groceries\n\
-             Tuesday 29 December\n  10:00–11:00  Call\n"
+             Tuesday 29 December\n  all day      [ ] Taxes\n  10:00–11:00  Call\n"
         );
     }
 }

@@ -48,17 +48,20 @@ impl Store {
             add_due(&mut due, range, &event.reminders, &template);
         }
         let settings = self.settings()?;
-        for task in self.planned_tasks(items)? {
-            let Some(time) = task.interval(&settings).filter(|_| !task.is_done()) else {
+        for task in self.planned_tasks(items, tz)? {
+            if task.is_done() {
+                continue;
+            }
+            let Some(time) = task.interval(&settings, tz)? else {
                 continue;
             };
             let template = DueReminder {
                 at: range.start,
                 item: ItemId::Task(task.id),
+                all_day: task.is_all_day(),
                 title: task.title,
                 location: String::new(),
                 time,
-                all_day: false,
             };
             add_due(&mut due, range, &task.reminders, &template);
         }

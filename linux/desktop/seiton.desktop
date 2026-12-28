@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=Seiton
+GenericName=Day planner
+Comment=Calendars and tasks in one plan
+Exec=qs -c seiton ipc call seiton open agenda
+Icon=seiton
+Categories=Office;Calendar;
+Keywords=calendar;tasks;agenda;planner;
+StartupWMClass=seiton
+Actions=quick-add;
+
+[Desktop Action quick-add]
+Name=Create new
+Exec=qs -c seiton ipc call seiton quickAdd

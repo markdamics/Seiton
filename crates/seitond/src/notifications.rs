@@ -60,7 +60,7 @@ impl Notifier for Desktop {
                 .notify(
                     "Seiton",
                     0,
-                    "x-office-calendar",
+                    "seiton",
                     &reminder.title,
                     &body(reminder, tz),
                     &[],

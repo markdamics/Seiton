@@ -122,8 +122,12 @@ pub struct Task {
     pub notes: String,
     /// The last day to finish it.
     pub due: Option<Date>,
-    /// When the user plans to work on it. `None` means it still needs a time.
+    /// When the user plans to work on it. If `planned_day` is `None` as well, it
+    /// still needs a time.
     pub planned_at: Option<Timestamp>,
+    /// The day to work on it at any time, wherever the user is. An exact time
+    /// in `planned_at` wins: the store then drops this.
+    pub planned_day: Option<Date>,
     /// `None` means the usual task length from the settings.
     pub minutes: Option<u32>,
     pub steps: Vec<Step>,
@@ -145,6 +149,7 @@ impl Task {
             notes: String::new(),
             due: None,
             planned_at: None,
+            planned_day: None,
             minutes: None,
             steps: Vec::new(),
             repeat: None,
@@ -163,10 +168,20 @@ impl Task {
         self.minutes.unwrap_or(settings.task_minutes)
     }
 
-    /// The time this task takes up, if it has been planned.
-    pub fn interval(&self, settings: &Settings) -> Option<Interval> {
-        let start = self.planned_at?;
-        Some(Interval::from_minutes(start, self.length(settings)))
+    /// Whether it is planned for a whole day instead of an exact time.
+    pub fn is_all_day(&self) -> bool {
+        self.planned_at.is_none() && self.planned_day.is_some()
+    }
+
+    /// The time this task is planned for, if it has been planned. `tz` is where
+    /// the user is, which decides when a whole day begins and ends.
+    pub fn interval(&self, settings: &Settings, tz: &TimeZone) -> Result<Option<Interval>> {
+        if let Some(start) = self.planned_at {
+            return Ok(Some(Interval::from_minutes(start, self.length(settings))));
+        }
+        let day = self.planned_day;
+        day.map(|start| EventTime::AllDay { start, days: 1 }.interval(tz))
+            .transpose()
     }
 }
 
