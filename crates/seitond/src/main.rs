@@ -1,6 +1,7 @@
 //! Keeps the database, answers clients on a Unix socket and shows reminders.
 
 mod backups;
+mod demo;
 mod notifications;
 mod reminders;
 mod secrets;
@@ -49,18 +50,19 @@ fn run() -> Result<(), Box<dyn Error>> {
         return Err("already running".into());
     }
 
+    if let Some(now) = demo::time_from_env()? {
+        let server = Arc::new(Server::new(demo::store(&now)?, Some(now))?);
+        serve(&server, &socket)?;
+        signals.forever().next();
+        remove_if_present(&socket)?;
+        return Ok(());
+    }
+
     let data = folder("XDG_DATA_HOME", ".local/share")?;
     let store = Store::open(data.join("seiton.db"), Timestamp::now)?;
     let reminded = folder("XDG_STATE_HOME", ".local/state")?.join("reminded-until");
-    let server = Arc::new(Server::new(store)?);
-
-    // With the lock held, a socket that is still there is left from a crash.
-    remove_if_present(&socket)?;
-    let listener = UnixListener::bind(&socket)?;
-    thread::spawn({
-        let server = Arc::clone(&server);
-        move || server.listen(&listener)
-    });
+    let server = Arc::new(Server::new(store, None)?);
+    serve(&server, &socket)?;
     // Not waited for at the end: a backup that isn't finished doesn't count.
     thread::spawn({
         let server = Arc::clone(&server);
@@ -76,7 +78,6 @@ fn run() -> Result<(), Box<dyn Error>> {
             Reminders::new(desktop, reminded).run(&server.store, &server.wake)
         }
     });
-    tell_systemd_ready()?;
 
     signals.forever().next();
     server.wake.stop();
@@ -84,6 +85,16 @@ fn run() -> Result<(), Box<dyn Error>> {
     let _ = reminders.join();
     remove_if_present(&socket)?;
     Ok(())
+}
+
+/// Starts answering clients. The lock must be held.
+fn serve(server: &Arc<Server>, socket: &Path) -> io::Result<()> {
+    // With the lock held, a socket that is still there is left from a crash.
+    remove_if_present(socket)?;
+    let listener = UnixListener::bind(socket)?;
+    let server = Arc::clone(server);
+    thread::spawn(move || server.listen(&listener));
+    tell_systemd_ready()
 }
 
 /// Seiton's own folder in one of the XDG base folders, created if needed.

@@ -31,6 +31,8 @@ pub struct Server {
     pub store: Mutex<Store>,
     pub wake: Wake,
     subscribers: Mutex<Vec<Subscriber>>,
+    /// The time that stands still in demo mode, or `None` for the real one.
+    demo: Option<ZonedDateTime>,
 }
 
 struct Subscriber {
@@ -46,14 +48,19 @@ pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Server {
     /// Makes sure there is a list and a calendar to add things to.
-    pub fn new(mut store: Store) -> Result<Self> {
+    pub fn new(mut store: Store, demo: Option<ZonedDateTime>) -> Result<Self> {
         default_list(&mut store)?;
         default_calendar(&mut store)?;
         Ok(Self {
             store: Mutex::new(store),
             wake: Wake::default(),
             subscribers: Mutex::default(),
+            demo,
         })
+    }
+
+    fn now(&self) -> ZonedDateTime {
+        self.demo.clone().unwrap_or_else(ZonedDateTime::now)
     }
 
     /// Serves every client on a thread of its own. Never returns.
@@ -139,7 +146,7 @@ impl Server {
 
     /// A button on a reminder was pressed.
     pub fn answer_reminder(&self, action: Action, reminder: DueReminder) {
-        let now = ZonedDateTime::now();
+        let now = self.now();
         match (action, reminder.item) {
             (Action::Done, ItemId::Task(id)) => {
                 let result = lock(&self.store).complete_task(id, now.timestamp(), now.time_zone());
@@ -176,7 +183,7 @@ impl Server {
     }
 
     fn handle(&self, request: Request) -> Result<Value> {
-        let now = ZonedDateTime::now();
+        let now = self.now();
         let tz = now.time_zone();
         let store = || lock(&self.store);
         match request {
@@ -262,6 +269,13 @@ impl Server {
                 json(store().update_settings(&edit.before, &edit.after)?)
             }
 
+            Request::SetPassword { .. }
+            | Request::HasPassword { .. }
+            | Request::DeletePassword { .. }
+                if self.demo.is_some() =>
+            {
+                Err("there are no passwords in demo mode".into())
+            }
             // These can wait for the user, so they must not lock the store.
             Request::SetPassword { account, password } => {
                 json(secrets::set_password(&account, &password)?)

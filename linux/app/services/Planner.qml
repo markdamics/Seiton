@@ -9,8 +9,10 @@ import "../common/items.js" as Items
 Singleton {
     id: root
 
+    /// In demo mode, the time that stands still. See linux/demo.
+    readonly property string demo: Quickshell.env("SEITON_DEMO") || ""
     /// Changes every minute.
-    readonly property date now: clock.date
+    readonly property date now: demo ? Items.at(demo.slice(0, 10), demo.slice(11, 16)) : clock.date
     readonly property string today: Items.dayOf(now)
     /// The name of the computer's time zone, which JavaScript doesn't know.
     property string zone: Quickshell.env("TZ") || "UTC"
@@ -220,7 +222,7 @@ Singleton {
     function moveToToday(entries) {
         reschedule(entries, (task, done, failed) => {
             const start = task.planned_at ? Items.at(today, Items.time(Items.parse(task.planned_at))) : null;
-            const planned = start && start > new Date() ? { planned_at: start.toISOString(), planned_day: null } : { planned_at: null, planned_day: today };
+            const planned = start && start > (demo ? now : new Date()) ? { planned_at: start.toISOString(), planned_day: null } : { planned_at: null, planned_day: today };
             replan(task, planned, done, failed);
         }, moved => "Moved " + titles(moved) + " to today");
     }

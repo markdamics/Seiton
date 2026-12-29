@@ -1,26 +1,15 @@
 import QtQuick
-import Quickshell
-import Quickshell.Wayland
 import qs.blocks
 import qs.components
 import qs.services
 import "common/items.js" as Items
 
-/// Adds a task or an event from one line, over everything else.
-PanelWindow {
+/// Adds a task or an event from one line. Fills what it is shown over.
+FocusScope {
     id: root
 
-    anchors {
-        top: true
-        bottom: true
-        left: true
-        right: true
-    }
-    color: "transparent"
-    exclusionMode: ExclusionMode.Ignore
-    WlrLayershell.layer: WlrLayer.Overlay
-    WlrLayershell.namespace: "seiton-quick-add"
-    WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
+    anchors.fill: parent
+    focus: true
 
     property bool isTask: true
     /// What seitond read in the text.
@@ -82,6 +71,8 @@ PanelWindow {
     Component.onCompleted: {
         findSlots();
         showTimes();
+        input.text = Ui.quickAddText;
+        input.input.cursorPosition = input.text.length;
         input.focusInput();
     }
 

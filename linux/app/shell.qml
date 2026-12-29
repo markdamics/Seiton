@@ -34,9 +34,11 @@ ShellRoot {
     }
 
     LazyLoader {
-        active: Ui.quickAdd
+        // The hidden compositor for screenshots can't show it over the window,
+        // so in demo mode the window does.
+        active: Ui.quickAdd && !Planner.demo
 
-        QuickAdd {}
+        QuickAddWindow {}
     }
 
     AppIcon {}
@@ -64,7 +66,15 @@ ShellRoot {
         function quickAdd(): void {
             // From anywhere, so not about the day in the window.
             Ui.quickAddDay = "";
+            Ui.quickAddText = "";
             Ui.quickAdd = !Ui.quickAdd;
+        }
+
+        /// Opens quick add with some text already in it.
+        function quickAddText(text: string): void {
+            Ui.quickAddDay = "";
+            Ui.quickAddText = text;
+            Ui.quickAdd = true;
         }
     }
 }

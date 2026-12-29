@@ -5,7 +5,44 @@
   <img src="docs/logo/seiton-logo-light-background.svg" alt="Seiton" width="308">
 </picture>
 
-A day planner that combines calendars, tasks and mail, for Linux (Hyprland) first and then iPhone. See [the tech stack](docs/tech-stack.md) for the plan.
+A day planner that combines calendars, tasks and mail, for Linux (Hyprland) first and then iPhone(it's not implemented yet). See [the tech stack](docs/tech-stack.md) for the plan.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/agenda-dark.png">
+  <img src="docs/screenshots/agenda-light.png" alt="The agenda: what is going on now, unfinished tasks, today's plan, and the next days beside it">
+</picture>
+
+## Screenshots
+
+**Calendar.** Events and tasks together, by week or by month.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/calendar-dark.png">
+  <img src="docs/screenshots/calendar-light.png" alt="The calendar showing a week with events and tasks">
+</picture>
+
+**Tasks.** With steps, notes and deadlines, and the free times when a task fits.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/tasks-dark.png">
+  <img src="docs/screenshots/tasks-light.png" alt="The list of open tasks, with the details, steps and free times of the selected one">
+</picture>
+
+**Quick add.** Type it in one line, from anywhere, and see where it fits in the day.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/quick-add-dark.png">
+  <img src="docs/screenshots/quick-add-light.png" alt="Quick add, with a task typed as one line and its place in the day">
+</picture>
+
+**Tiles.** A second layout, made for the keyboard.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/tiles-dark.png">
+  <img src="docs/screenshots/tiles-light.png" alt="The agenda in the Tiles layout, with keyboard shortcuts along the bottom">
+</picture>
+
+The plan in these is made up. See [demo mode](#demo-mode).
 
 ## Layout
 
@@ -18,6 +55,7 @@ A day planner that combines calendars, tasks and mail, for Linux (Hyprland) firs
 | `linux/app` | The Linux app: a Quickshell config with the window and the quick add overlay. |
 | `linux/dms-plugin` | Plugin for the DankMaterialShell bar: what is going on now, and what comes next. |
 | `linux/desktop` | The icon and the entry for app launchers. Reminders use the icon too. Once installed, the app keeps it in the colors of the theme. |
+| `linux/demo` | Opens the app with a made-up plan, or takes the screenshots. |
 | `linux/tests` | Tests of the app's own logic. |
 | `systemd` | The user services that run `seitond` and the app. |
 
@@ -90,3 +128,21 @@ One test is skipped by default because it writes to your real keyring, and remov
 ```sh
 cargo test -p seitond -- --ignored
 ```
+
+### Demo mode
+
+```sh
+linux/demo
+```
+
+This opens the app with a made-up plan, on a day when the clock stands still. It runs beside the installed app with a `seitond` and settings of its own, so your plan is not touched and nothing is kept. Quick add opens inside the window here, with "Create new" or `c`.
+
+After changing how the app looks, take the screenshots above again:
+
+```sh
+linux/demo screenshots
+```
+
+They are taken out of sight, so nothing opens on your desktop. This needs `cage`, `grim` and `wlr-randr`, and `pngquant` to make the files smaller.
+
+The plan is in `crates/seitond/src/demo.rs`. `SEITON_DEMO` sets another time, such as `SEITON_DEMO=2027-06-02T15:20 linux/demo`.

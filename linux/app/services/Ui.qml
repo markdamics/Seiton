@@ -12,6 +12,8 @@ Singleton {
     property bool quickAdd: false
     /// The day that quick add starts with, or empty for today.
     property string quickAddDay: ""
+    /// What is in its field when it opens.
+    property string quickAddText: ""
 
     /// "agenda", "calendar", "tasks", "search" or "settings"
     property string view: "agenda"
@@ -64,6 +66,7 @@ Singleton {
         const dated = view === "agenda" || view === "calendar";
         // Nothing new is planned for the past.
         quickAddDay = dated && Items.daysBetween(Planner.today, day) > 0 ? day : "";
+        quickAddText = "";
         quickAdd = true;
     }
 

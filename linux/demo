@@ -1,0 +1,124 @@
+#!/usr/bin/env bash
+# Runs the app with a made-up plan, apart from the installed one: it has its own
+# seitond, settings and theme, and nothing is kept.
+#
+#   linux/demo               opens the app
+#   linux/demo screenshots   takes the pictures in docs/screenshots again
+#
+# The screenshots are taken in a hidden compositor, which needs cage, grim,
+# wlr-randr and, for smaller files, pngquant.
+set -euo pipefail
+
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+pictures=$root/docs/screenshots
+
+# Used by seitond and by the app. The clock stands still at this time.
+export SEITON_DEMO=${SEITON_DEMO:-2027-01-13T10:50}
+
+for program in cargo qs $([[ ${1:-} != screenshots ]] || echo cage grim wlr-randr); do
+    command -v "$program" >/dev/null || { echo "linux/demo: $program is not installed" >&2; exit 1; }
+done
+
+cargo build --quiet --locked --manifest-path "$root/Cargo.toml" -p seitond
+target=$(cargo metadata --manifest-path "$root/Cargo.toml" --locked --no-deps --format-version 1 |
+    sed 's/.*"target_directory":"\([^"]*\)".*/\1/')
+
+# Not under XDG_RUNTIME_DIR: the paths of sockets must be short.
+temp=$(mktemp -d /tmp/seiton-demo.XXXXXX)
+children=()
+clean_up() {
+    local status=$?
+    kill "${children[@]}" 2>/dev/null || true
+    wait 2>/dev/null || true
+    if [[ $status == 1 && -f $temp/log ]]; then cat "$temp/log" >&2; fi
+    rm -rf "$temp"
+}
+trap clean_up EXIT
+trap 'exit 130' INT TERM
+
+if [[ -n ${WAYLAND_DISPLAY:-} && $WAYLAND_DISPLAY != /* ]]; then
+    export WAYLAND_DISPLAY=$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY
+fi
+mkdir -m 700 "$temp"/{run,config,data,cache,state}
+export XDG_RUNTIME_DIR=$temp/run XDG_CONFIG_HOME=$temp/config XDG_DATA_HOME=$temp/data
+export XDG_CACHE_HOME=$temp/cache XDG_STATE_HOME=$temp/state
+# Its folder is in the runtime folder that was just replaced.
+unset HYPRLAND_INSTANCE_SIGNATURE
+
+wait_for() {
+    for _ in {1..100}; do
+        if "$@" >/dev/null 2>&1; then return; fi
+        sleep 0.1
+    done
+    echo "linux/demo: timed out waiting for: $*" >&2
+    exit 1
+}
+
+"$target/debug/seitond" &
+children+=($!)
+wait_for test -S "$XDG_RUNTIME_DIR/seiton.sock"
+
+app() { qs -p "$root/linux/app" ipc call seiton "$@"; }
+
+if [[ ${1:-} != screenshots ]]; then
+    qs -p "$root/linux/app" &
+    children+=($!)
+    wait_for app open agenda
+    echo "Press Ctrl+C to end the demo."
+    wait "${children[1]}"
+    exit
+fi
+
+# The app's settings about how it looks. It reads them again when they change.
+settings() {
+    mkdir -p "$XDG_CONFIG_HOME/seiton"
+    printf '{"dark": %s, "layout": "%s", "month": %s, "opacity": 100}\n' "$@" >"$XDG_CONFIG_HOME/seiton/linux.json"
+}
+
+picture() {
+    # Long enough for seitond's answers, and for the last animation.
+    sleep 1.5
+    local file=$pictures/$1.png
+    grim "$file"
+    if command -v pngquant >/dev/null; then
+        pngquant --force --skip-if-larger --quality 80-98 --output "$file" "$file" || [[ $? == 98 ]]
+    fi
+    echo "$file"
+}
+
+unset WAYLAND_DISPLAY DISPLAY
+settings true sidebar false
+WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 cage -- qs -p "$root/linux/app" >"$temp/log" 2>&1 &
+children+=($!)
+display() { (cd "$XDG_RUNTIME_DIR" && compgen -G "wayland-?"); }
+wait_for display
+# As the app sees it, because qs only finds apps on the same display.
+WAYLAND_DISPLAY=$(display)
+export WAYLAND_DISPLAY
+wait_for wlr-randr --output HEADLESS-1 --custom-mode 2880x1800 --scale 2
+wait_for app open agenda
+mkdir -p "$pictures"
+today=${SEITON_DEMO%%T*}
+# RELEASE_NOTES in crates/seitond/src/demo.rs
+release_notes=task:019bb000-0000-7000-8000-000000000001
+
+for theme in dark light; do
+    dark=$([[ $theme == dark ]] && echo true || echo false)
+    settings "$dark" sidebar false
+    app select "$today" ""
+    picture "agenda-$theme"
+    app open calendar
+    picture "calendar-$theme"
+    app select "$today" "$release_notes"
+    app open tasks
+    picture "tasks-$theme"
+    app select "$today" ""
+    app quickAddText "Compare insurance offers tomorrow 11:30 for 45 min"
+    picture "quick-add-$theme"
+    app quickAdd
+    app select "$today" "$release_notes"
+    settings "$dark" tiles false
+    picture "tiles-$theme"
+    # Or the next agenda would stay scrolled to the selected task.
+    app select "$today" ""
+done

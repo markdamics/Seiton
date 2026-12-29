@@ -172,6 +172,15 @@ FloatingWindow {
             }
         }
 
+        Loader {
+            anchors.fill: parent
+            active: Ui.quickAdd && Planner.demo !== ""
+            onActiveChanged: if (!active)
+                keys.forceActiveFocus()
+
+            sourceComponent: QuickAdd {}
+        }
+
         Rectangle {
             readonly property bool offline: !Seitond.ready
 

@@ -20,8 +20,14 @@ struct Service {
 
 impl Service {
     fn start() -> Self {
+        Self::start_with(|_| {})
+    }
+
+    fn start_with(change: impl FnOnce(&mut Command)) -> Self {
         let folder = tempfile::tempdir().unwrap();
-        let process = command(&folder).spawn().unwrap();
+        let mut command = command(&folder);
+        change(&mut command);
+        let process = command.spawn().unwrap();
         let service = Self { process, folder };
         service.wait_for(|s| UnixStream::connect(s.socket()).is_ok());
         service
@@ -63,6 +69,7 @@ fn command(folder: &TempDir) -> Command {
     command
         .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent")
         .env_remove("NOTIFY_SOCKET")
+        .env_remove("SEITON_DEMO")
         .stderr(Stdio::null());
     command
 }
@@ -290,4 +297,26 @@ fn makes_a_backup_when_it_starts() {
             })
         })
     });
+}
+
+#[test]
+fn demo_mode_has_a_plan_and_keeps_nothing() {
+    let service = Service::start_with(|command| {
+        command.env("SEITON_DEMO", "2027-01-13T10:50");
+    });
+    let mut client = service.client();
+    let agenda = client.call("agenda", json!({"from": "2027-01-13", "days": 1}));
+    assert!(!agenda["occurrences"].as_array().unwrap().is_empty());
+    assert!(!agenda["tasks"].as_array().unwrap().is_empty());
+
+    // Its clock stands still.
+    let task = client.call("draft_task", json!({"text": "Gym tomorrow 14:00"}));
+    let tz = jiff::tz::TimeZone::system();
+    let task: Task = serde_json::from_value(task).unwrap();
+    let planned = tz.to_datetime(task.planned_at.unwrap());
+    assert_eq!(planned.to_string(), "2027-01-14T14:00:00");
+
+    client.send(r#"{"id": 1, "method": "has_password", "params": {"account": "a"}}"#);
+    assert!(client.receive()["error"].is_string());
+    assert!(!service.folder.path().join("seiton").exists());
 }
